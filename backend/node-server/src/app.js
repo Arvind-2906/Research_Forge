@@ -33,6 +33,42 @@ app.use(
 
 // Better Auth API routes (must be mounted before express.json body parser)
 app.use("/api/auth", authLimiter);
+
+// Direct OAuth redirect initiator (GET /api/auth/oauth/:provider)
+app.get("/api/auth/oauth/:provider", async (req, res, next) => {
+  try {
+    const { provider } = req.params;
+    if (provider !== "google" && provider !== "github") {
+      return res.status(400).json({ error: `Unsupported OAuth provider: ${provider}` });
+    }
+    const callbackURL = req.query.callbackURL || `${config.FRONTEND_URL}/dashboard`;
+    const response = await auth.api.signInSocial({
+      body: {
+        provider,
+        callbackURL,
+      },
+      asResponse: true,
+    });
+
+    // Forward any Set-Cookie headers from Better Auth to Express
+    const cookies = typeof response.headers.getSetCookie === "function"
+      ? response.headers.getSetCookie()
+      : response.headers.get("set-cookie");
+    if (cookies) {
+      res.setHeader("set-cookie", cookies);
+    }
+
+    const data = await response.json();
+    if (data?.url) {
+      return res.redirect(data.url);
+    }
+    return res.status(400).json({ error: `Failed to initiate ${provider} authentication` });
+  } catch (err) {
+    logger.error(`[Auth] OAuth redirect error for ${req.params?.provider}:`, err);
+    next(err);
+  }
+});
+
 app.all("/api/auth/*", toNodeHandler(auth));
 
 // Body parsing

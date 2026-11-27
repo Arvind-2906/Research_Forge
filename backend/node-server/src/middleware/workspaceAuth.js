@@ -1,5 +1,6 @@
 import { prisma } from "../services/prisma.js";
 import { AppError } from "./errorHandler.js";
+import { WorkspaceService } from "../services/workspaceService.js";
 
 /**
  * Middleware factory: Validates workspace membership and optional role requirements.
@@ -13,20 +14,19 @@ export function requireWorkspaceMember(allowedRoles = []) {
         return next(new AppError("Authentication required", 401, "UNAUTHORIZED"));
       }
 
-      const workspaceId =
+      let workspaceId =
         req.params.workspaceId ||
         req.query.workspaceId ||
         (req.body && req.body.workspaceId) ||
         req.headers["x-workspace-id"];
 
-      if (!workspaceId) {
-        return next(
-          new AppError("Workspace ID is required to access this resource", 400, "MISSING_WORKSPACE_ID")
-        );
+      if (!workspaceId || workspaceId === "ws_default_01") {
+        const userWs = await WorkspaceService.getOrCreateDefaultWorkspace(req.user.id);
+        workspaceId = userWs.id;
       }
 
       // Fetch workspace and user's membership
-      const workspace = await prisma.workspace.findUnique({
+      let workspace = await prisma.workspace.findUnique({
         where: { id: workspaceId },
         include: {
           members: {
@@ -36,12 +36,12 @@ export function requireWorkspaceMember(allowedRoles = []) {
       });
 
       if (!workspace) {
-        return next(new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND"));
+        workspace = await WorkspaceService.getOrCreateDefaultWorkspace(req.user.id);
       }
 
       // Check if user is the direct workspace owner or an explicit member
       const isOwner = workspace.ownerId === req.user.id;
-      const member = workspace.members[0];
+      const member = workspace.members?.[0];
 
       if (!isOwner && !member) {
         return next(

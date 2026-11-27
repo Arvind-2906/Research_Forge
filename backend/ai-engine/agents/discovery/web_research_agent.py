@@ -63,9 +63,10 @@ class WebResearchAgent:
             )
 
             results = []
-            if resp.status == "COMPLETED" and isinstance(resp.result, dict):
-                results = resp.result.get("results", [])
-            elif resp.status != "COMPLETED":
+            if resp.status in ("SUCCESS", "COMPLETED") and isinstance(resp.result, dict):
+                data = resp.result.get("data") if "data" in resp.result else resp.result
+                results = data.get("results", []) if isinstance(data, dict) else []
+            elif resp.status not in ("SUCCESS", "COMPLETED"):
                 # Fallback to Exa if Tavily fails or is unavailable
                 logger.warning(f"[WebResearchAgent] Tavily search issue ({resp.error}), falling back to Exa")
                 exa_resp = await mcp_manager.invoke_tool(
@@ -74,8 +75,9 @@ class WebResearchAgent:
                     run_id=run_id,
                     workspace_id=workspace_id,
                 )
-                if exa_resp.status == "COMPLETED" and isinstance(exa_resp.result, dict):
-                    results = exa_resp.result.get("results", [])
+                if exa_resp.status in ("SUCCESS", "COMPLETED") and isinstance(exa_resp.result, dict):
+                    data = exa_resp.result.get("data") if "data" in exa_resp.result else exa_resp.result
+                    results = data.get("results", []) if isinstance(data, dict) else []
 
             for item in results:
                 url = item.get("url")

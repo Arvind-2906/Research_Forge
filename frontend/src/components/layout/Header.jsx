@@ -9,8 +9,9 @@ import { useAuth } from "../../context/AuthContext";
 export default function Header() {
   const router = useRouter();
   const { currentWorkspace, workspaces, selectWorkspace } = useWorkspace();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   const handleSearchSubmit = (e) => {
@@ -21,29 +22,25 @@ export default function Header() {
   };
 
   return (
-    <header className="fixed top-0 left-64 right-0 h-16 bg-surface-container-low/90 backdrop-blur-md z-40 border-b border-outline-variant/30 px-space-lg flex items-center justify-between">
+    <header className="sticky top-0 z-40 w-full h-16 bg-[#faf9f5] border-b border-neutral-200/80 px-8 flex items-center justify-between shrink-0 shadow-[0_1px_3px_rgba(0,0,0,0.02)]">
       {/* Left: Workspace Selector */}
-      <div className="flex items-center gap-space-md relative">
+      <div className="flex items-center gap-4 relative">
         <div
           onClick={() => setShowWorkspaceMenu(!showWorkspaceMenu)}
-          className="flex items-center gap-1.5 px-space-sm py-1.5 rounded bg-surface border border-outline-variant/50 cursor-pointer hover:bg-surface-container transition-colors select-none"
+          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-neutral-200/80 cursor-pointer hover:border-neutral-300 transition-colors select-none shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
         >
-          <span className="font-mono-meta text-mono-meta text-on-surface-variant font-medium">
+          <span className="text-xs text-neutral-600 font-medium">
             {currentWorkspace?.name || "Quantum & AI Systems Lab"}
           </span>
-          <span className="font-mono-meta text-mono-meta text-outline">/</span>
-          <span className="font-mono-meta text-mono-meta text-on-surface font-semibold">
-            {currentWorkspace?.version || "v2.4"}
-          </span>
-          <span className="material-symbols-outlined text-[16px] text-on-surface-variant">
+          <span className="material-symbols-outlined text-[15px] text-neutral-400">
             expand_more
           </span>
         </div>
 
         {/* Dropdown Menu for Workspaces */}
         {showWorkspaceMenu && (
-          <div className="absolute top-12 left-0 w-64 bg-surface-container-lowest border border-outline-variant shadow-lg rounded-lg py-1 z-50">
-            <div className="px-3 py-1.5 text-mono-meta uppercase tracking-wider text-outline border-b border-outline-variant/40">
+          <div className="absolute top-11 left-0 w-64 bg-white border border-neutral-200 shadow-xl rounded-xl py-1 z-50">
+            <div className="px-3 py-1.5 text-[10px] uppercase tracking-wider text-neutral-400 font-mono-meta border-b border-neutral-100">
               Workspaces
             </div>
             {workspaces.map((ws) => (
@@ -53,15 +50,15 @@ export default function Header() {
                   selectWorkspace(ws);
                   setShowWorkspaceMenu(false);
                 }}
-                className={`w-full text-left px-3 py-2 text-body-sm flex items-center justify-between hover:bg-surface-container transition-colors ${
+                className={`w-full text-left px-3 py-2 text-xs flex items-center justify-between hover:bg-neutral-50 transition-colors ${
                   ws.id === currentWorkspace?.id
-                    ? "font-medium text-secondary"
-                    : "text-on-surface"
+                    ? "font-medium text-[#006972]"
+                    : "text-neutral-700"
                 }`}
               >
                 <span className="truncate">{ws.name}</span>
                 {ws.id === currentWorkspace?.id && (
-                  <span className="material-symbols-outlined text-[16px] text-secondary">
+                  <span className="material-symbols-outlined text-[15px] text-[#006972]">
                     check
                   </span>
                 )}
@@ -72,70 +69,88 @@ export default function Header() {
       </div>
 
       {/* Middle: Universal Search Bar */}
-      <div className="flex-1 max-w-lg mx-space-md">
+      <div className="flex-1 max-w-md mx-6">
         <form onSubmit={handleSearchSubmit} className="relative flex items-center">
-          <span className="material-symbols-outlined absolute left-3 text-[18px] text-outline">
+          <span className="material-symbols-outlined absolute left-3 text-[17px] text-neutral-400">
             search
           </span>
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-12 py-1.5 rounded bg-surface border border-outline-variant/60 font-body-sm text-body-sm text-on-surface placeholder:text-outline focus:outline-none focus:border-secondary transition-colors"
-            placeholder="Search research, synthesis, or claims (⌘K)"
+            className="w-full pl-9 pr-10 py-1.5 rounded-lg bg-white border border-neutral-200/80 text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-[#006972] transition-colors shadow-[0_1px_2px_rgba(0,0,0,0.02)]"
+            placeholder="Search research, claims, or dossiers... (⌘K)"
             type="text"
           />
-          <kbd className="absolute right-2.5 px-1.5 py-0.5 rounded bg-surface-container border border-outline-variant font-mono-meta text-[10px] text-outline select-none">
+          <kbd className="absolute right-2.5 px-1.5 py-0.5 rounded bg-neutral-100 border border-neutral-200 text-[10px] text-neutral-400 font-mono-meta select-none">
             ⌘K
           </kbd>
         </form>
       </div>
 
-      {/* Right Actions & Status */}
-      <div className="flex items-center gap-space-sm">
-        {/* Swarm Fleet Indicator */}
-        <div className="hidden xl:flex items-center gap-2 px-space-sm py-1 rounded bg-secondary-container/30 border border-secondary/30">
-          <span className="w-2 h-2 rounded-full bg-secondary animate-pulse" />
-          <span className="font-mono-meta text-mono-meta text-on-secondary-container font-medium">
-            Fleet Online · 8 Idle, 3 Running
+      {/* Right Actions */}
+      <div className="flex items-center gap-3">
+        {/* Status Indicator */}
+        <div className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200/60">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+          <span className="text-[11px] font-medium text-emerald-800">
+            Swarm Fleet Online
           </span>
         </div>
-
-        {/* Notifications */}
-        <button
-          className="relative p-1.5 rounded text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors"
-          title="Telemetry alerts"
-        >
-          <span className="material-symbols-outlined text-[20px]">notifications</span>
-          <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-error" />
-        </button>
-
-        {/* Command shortcut */}
-        <button
-          className="p-1.5 rounded text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors font-mono-meta text-[11px] px-2 border border-outline-variant/40"
-          title="Command Palette"
-        >
-          <span className="tracking-tight">⌘/</span>
-        </button>
 
         {/* New Synthesis CTA */}
         <Link
           href="/research/new"
-          className="flex items-center gap-1.5 px-space-md py-1.5 rounded bg-primary text-on-primary hover:bg-primary-container transition-all font-body-sm text-body-sm font-medium shadow-sm hover:shadow"
+          className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#121316] text-white hover:bg-neutral-800 transition-all text-xs font-medium shadow-sm hover:shadow"
         >
-          <span className="material-symbols-outlined text-[16px]">add</span>
-          <span>New Synthesis</span>
+          <span className="material-symbols-outlined text-[15px]">add</span>
+          <span>New Research</span>
         </Link>
 
-        {/* User Avatar */}
-        <Link
-          href="/settings"
-          className="w-8 h-8 rounded-full bg-primary flex items-center justify-center text-on-primary font-mono-meta text-[12px] font-bold"
-          title={user?.name || "User profile"}
-        >
-          {user?.initials || "DR"}
-        </Link>
+        {/* User Avatar with Dropdown */}
+        <div className="relative">
+          <button
+            onClick={() => setShowUserMenu(!showUserMenu)}
+            className="w-8 h-8 rounded-full bg-neutral-900 flex items-center justify-center text-white text-xs font-semibold focus:outline-none ring-2 ring-transparent hover:ring-neutral-200 transition-all"
+          >
+            {user?.initials || "DR"}
+          </button>
+
+          {showUserMenu && (
+            <div className="absolute right-0 top-10 w-48 bg-white border border-neutral-200 shadow-xl rounded-xl py-1 z-50">
+              <div className="px-3 py-2 border-b border-neutral-100">
+                <span className="text-xs font-semibold text-neutral-900 block truncate">
+                  {user?.name || "Dr. David Ross"}
+                </span>
+                <span className="text-[11px] text-neutral-500 block truncate">
+                  {user?.email || "david.ross@researchforge.ai"}
+                </span>
+              </div>
+              <Link
+                href="/settings"
+                onClick={() => setShowUserMenu(false)}
+                className="w-full text-left px-3 py-2 text-xs text-neutral-700 hover:bg-neutral-50 flex items-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[16px] text-neutral-400">
+                  settings
+                </span>
+                <span>Settings</span>
+              </Link>
+              <button
+                onClick={() => {
+                  setShowUserMenu(false);
+                  logout();
+                }}
+                className="w-full text-left px-3 py-2 text-xs text-red-600 hover:bg-red-50 flex items-center gap-2 border-t border-neutral-100"
+              >
+                <span className="material-symbols-outlined text-[16px] text-red-500">
+                  logout
+                </span>
+                <span>Sign Out</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );
 }
-

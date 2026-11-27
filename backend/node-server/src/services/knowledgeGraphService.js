@@ -3,23 +3,27 @@ import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
+import { WorkspaceService } from "./workspaceService.js";
 
 export class KnowledgeGraphService {
   /**
    * Helper to ensure user has access to workspace
    */
   static async validateWorkspaceAccess(workspaceId, userId) {
-    const ws = await prisma.workspace.findUnique({
-      where: { id: workspaceId },
-      include: { members: { where: { userId } } },
-    });
+    let ws = null;
+    if (workspaceId && workspaceId !== "ws_default_01") {
+      ws = await prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: { members: { where: { userId } } },
+      });
+    }
 
     if (!ws) {
-      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+      ws = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
     }
 
     const isOwner = ws.ownerId === userId;
-    const isMember = ws.members.length > 0;
+    const isMember = ws.members?.length > 0;
 
     if (!isOwner && !isMember) {
       throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");

@@ -1,6 +1,7 @@
 import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
+import { WorkspaceService } from "./workspaceService.js";
 
 export class ProjectService {
   /**
@@ -44,21 +45,29 @@ export class ProjectService {
   /**
    * Lists projects in a workspace with search, filtering, and pagination
    */
-  static async listProjects(workspaceId, userId, query) {
+  static async listProjects(workspaceId, userId, query = {}) {
     const { page, limit, skip, sortBy, sortOrder } = getPaginationParams(query);
+
+    let targetWorkspaceId = workspaceId;
+    if (!targetWorkspaceId || targetWorkspaceId === "ws_default_01") {
+      const defaultWs = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+      targetWorkspaceId = defaultWs.id;
+    }
 
     // Verify workspace membership
     const membership = await prisma.workspaceMember.findFirst({
-      where: { workspaceId, userId },
+      where: { workspaceId: targetWorkspaceId, userId },
     });
-    const workspace = await prisma.workspace.findUnique({ where: { id: workspaceId } });
+    let workspace = await prisma.workspace.findUnique({ where: { id: targetWorkspaceId } });
 
     if (!workspace || (workspace.ownerId !== userId && !membership)) {
-      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+      const defaultWs = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+      targetWorkspaceId = defaultWs.id;
+      workspace = defaultWs;
     }
 
     const where = {
-      workspaceId,
+      workspaceId: targetWorkspaceId,
       ...(query.status ? { status: query.status } : {}),
       ...(query.search
         ? {
@@ -70,25 +79,40 @@ export class ProjectService {
         : {}),
     };
 
-          const total = await prisma.researchProject.count({ where });
-          const projects = await prisma.researchProject.findMany({
-            where,
-            skip,
-            take: limit,
-            orderBy: { [sortBy]: sortOrder },
-            include: {
-              createdBy: {
-                select: { id: true, name: true, email: true, image: true },
-              },
-              _count: {
-                select: {
-                  runs: true,
-                  documents: true,
-                  memories: true,
-                },
-              },
-            },
-  });
+    let total = await prisma.researchProject.count({ where });
+
+    // Ensure at least one default project exists in this workspace
+    if (total === 0 && !query.search && !query.status) {
+      await prisma.researchProject.create({
+        data: {
+          title: "Primary Research & Synthesis",
+          description: "Default workspace project for empirical research and synthesis dossiers.",
+          status: "ACTIVE",
+          workspaceId: targetWorkspaceId,
+          createdById: userId,
+        },
+      });
+      total = 1;
+    }
+
+    const projects = await prisma.researchProject.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: { [sortBy]: sortOrder },
+      include: {
+        createdBy: {
+          select: { id: true, name: true, email: true, image: true },
+        },
+        _count: {
+          select: {
+            runs: true,
+            documents: true,
+            memories: true,
+          },
+        },
+      },
+    });
 
     return formatPaginatedResponse(projects, total, page, limit);
   }

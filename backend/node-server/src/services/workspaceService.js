@@ -3,10 +3,83 @@ import { AppError } from "../middleware/errorHandler.js";
 
 export class WorkspaceService {
   /**
+   * Retrieves or automatically creates a default workspace and project for the user
+   */
+  static async getOrCreateDefaultWorkspace(userId) {
+    let ws = await prisma.workspace.findFirst({
+      where: {
+        OR: [{ ownerId: userId }, { members: { some: { userId } } }],
+      },
+      include: {
+        owner: {
+          select: { id: true, name: true, email: true, image: true },
+        },
+        _count: {
+          select: {
+            members: true,
+            projects: true,
+            documents: true,
+          },
+        },
+      },
+    });
+
+    if (!ws) {
+      const createdWs = await prisma.$transaction(async (tx) => {
+        const newWs = await tx.workspace.create({
+          data: {
+            name: "Quantum & AI Systems Lab",
+            description: "Primary workspace for autonomous research swarms and knowledge synthesis.",
+            ownerId: userId,
+          },
+        });
+
+        await tx.workspaceMember.create({
+          data: {
+            workspaceId: newWs.id,
+            userId,
+            role: "OWNER",
+          },
+        });
+
+        await tx.researchProject.create({
+          data: {
+            title: "Primary Research & Synthesis",
+            description: "Default workspace research project",
+            status: "ACTIVE",
+            workspaceId: newWs.id,
+            createdById: userId,
+          },
+        });
+
+        return newWs;
+      });
+
+      ws = await prisma.workspace.findUnique({
+        where: { id: createdWs.id },
+        include: {
+          owner: {
+            select: { id: true, name: true, email: true, image: true },
+          },
+          _count: {
+            select: {
+              members: true,
+              projects: true,
+              documents: true,
+            },
+          },
+        },
+      });
+    }
+
+    return ws;
+  }
+
+  /**
    * Lists all workspaces where the user is an owner or a member
    */
   static async listWorkspaces(userId) {
-    const workspaces = await prisma.workspace.findMany({
+    let workspaces = await prisma.workspace.findMany({
       where: {
         OR: [
           { ownerId: userId },
@@ -27,6 +100,11 @@ export class WorkspaceService {
       },
       orderBy: { createdAt: "desc" },
     });
+
+    if (workspaces.length === 0) {
+      const defaultWs = await this.getOrCreateDefaultWorkspace(userId);
+      workspaces = [defaultWs];
+    }
 
     return workspaces;
   }
@@ -64,7 +142,11 @@ export class WorkspaceService {
    * Retrieves workspace details by ID
    */
   static async getWorkspaceById(workspaceId, userId) {
-    const workspace = await prisma.workspace.findUnique({
+    if (!workspaceId || workspaceId === "ws_default_01") {
+      return this.getOrCreateDefaultWorkspace(userId);
+    }
+
+    let workspace = await prisma.workspace.findUnique({
       where: { id: workspaceId },
       include: {
         owner: {
@@ -89,7 +171,7 @@ export class WorkspaceService {
     });
 
     if (!workspace) {
-      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+      return this.getOrCreateDefaultWorkspace(userId);
     }
 
     const isMember =

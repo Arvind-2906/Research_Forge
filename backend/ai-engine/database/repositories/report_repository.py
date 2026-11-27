@@ -89,27 +89,40 @@ class ReportRepository:
         report_id: str,
         citations: List[Dict[str, Any]],
     ) -> None:
-        """Batch inserts citations for a report."""
+        """Batch inserts citations for a report safely respecting foreign key constraints."""
         if not citations:
             return
 
-        query = """
-            INSERT INTO "ReportCitation" (
-                id, "citationNumber", locator, anchor, "citationText",
-                "claimId", "reportId", "evidenceId"
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT ("reportId", "citationNumber") DO UPDATE
-            SET locator = EXCLUDED.locator,
-                anchor = EXCLUDED.anchor,
-                "citationText" = EXCLUDED."citationText",
-                "claimId" = EXCLUDED."claimId",
-                "evidenceId" = EXCLUDED."evidenceId"
-        """
         async with db.get_connection() as conn:
+            valid_claims = set()
+            valid_evidence = set()
+            async with conn.cursor() as cur:
+                await cur.execute('SELECT id FROM "ResearchClaim"')
+                valid_claims = {r[0] for r in await cur.fetchall()}
+                await cur.execute('SELECT id FROM "Evidence"')
+                valid_evidence = {r[0] for r in await cur.fetchall()}
+
+            query = """
+                INSERT INTO "ReportCitation" (
+                    id, "citationNumber", locator, anchor, "citationText",
+                    "claimId", "reportId", "evidenceId"
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT ("reportId", "citationNumber") DO UPDATE
+                SET locator = EXCLUDED.locator,
+                    anchor = EXCLUDED.anchor,
+                    "citationText" = EXCLUDED."citationText",
+                    "claimId" = EXCLUDED."claimId",
+                    "evidenceId" = EXCLUDED."evidenceId"
+            """
             async with conn.cursor() as cur:
                 for idx, c in enumerate(citations, 1):
                     cit_id = generate_cuid("cit_")
+                    raw_cid = c.get("claim_id")
+                    raw_eid = c.get("evidence_id")
+                    safe_claim_id = raw_cid if raw_cid in valid_claims else None
+                    safe_evidence_id = raw_eid if raw_eid in valid_evidence else None
+
                     await cur.execute(
                         query,
                         (
@@ -118,9 +131,9 @@ class ReportRepository:
                             c.get("locator"),
                             c.get("anchor"),
                             c.get("citation_text"),
-                            c.get("claim_id"),
+                            safe_claim_id,
                             report_id,
-                            c.get("evidence_id"),
+                            safe_evidence_id,
                         ),
                     )
 

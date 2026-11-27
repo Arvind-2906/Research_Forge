@@ -13,7 +13,7 @@ export class ProjectController {
       }
 
       const paginated = await ProjectService.listProjects(workspaceId, req.user.id, req.query);
-      res.status(200).json({ success: true, ...paginated });
+      res.status(200).json({ success: true, data: paginated.items, items: paginated.items, pagination: paginated.pagination });
     } catch (error) {
       next(error);
     }

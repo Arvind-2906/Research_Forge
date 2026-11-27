@@ -4,7 +4,7 @@ export class ReportController {
   static async list(req, res, next) {
     try {
       const paginated = await ReportService.listReports(req.user.id, req.query);
-      res.status(200).json({ success: true, ...paginated });
+      res.status(200).json({ success: true, data: paginated.items, items: paginated.items, pagination: paginated.pagination });
     } catch (error) {
       next(error);
     }

@@ -26,18 +26,29 @@ export function WorkspaceProvider({ children }) {
       if (Array.isArray(data) && data.length > 0) {
         setWorkspaces(data);
         const savedId = typeof window !== "undefined" ? localStorage.getItem("rf_workspace_id") : null;
-        const matched = savedId ? data.find((w) => w.id === savedId) : null;
+        const validSavedId = savedId && savedId !== "ws_default_01" ? savedId : null;
+        const matched = validSavedId ? data.find((w) => w.id === validSavedId) : null;
         const selected = matched || data[0];
         setCurrentWorkspace(selected);
         if (typeof window !== "undefined") {
           localStorage.setItem("rf_workspace_id", selected.id);
         }
       } else {
+        // Fallback: try creating workspace on backend
+        try {
+          const created = await workspaceService.create({ name: "Quantum & AI Systems Lab" });
+          if (created?.id) {
+            setWorkspaces([created]);
+            setCurrentWorkspace(created);
+            if (typeof window !== "undefined") {
+              localStorage.setItem("rf_workspace_id", created.id);
+            }
+            return;
+          }
+        } catch {}
+
         setWorkspaces([DEFAULT_WORKSPACE]);
         setCurrentWorkspace(DEFAULT_WORKSPACE);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("rf_workspace_id", DEFAULT_WORKSPACE.id);
-        }
       }
     } catch {
       setWorkspaces([DEFAULT_WORKSPACE]);

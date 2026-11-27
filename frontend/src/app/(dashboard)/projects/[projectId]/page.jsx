@@ -12,8 +12,7 @@ export default function ProjectDetailsPage() {
 
   const [project, setProject] = useState(null);
   const [runs, setRuns] = useState([]);
-  const [activeTab, setActiveTab] = useState("overview"); // overview | runs | docs | dossiers | graph
-  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState("runs"); // runs | docs | overview
 
   useEffect(() => {
     async function loadProjectDetails() {
@@ -29,56 +28,23 @@ export default function ProjectDetailsPage() {
           setProject({
             id: projectId,
             name: "AI in Healthcare & Clinical Precedents",
-            domain: "BIO-INFORMATICS & FDA LAW",
+            domain: "Bio-Informatics & FDA Law",
             description:
               "Autonomous extraction and triangulation of 510(k) clearances, clinical trial cohort efficacy, and SaMD adaptive software regulation across peer-reviewed and FDA corpora.",
-            lead: "Dr. David Ross, Principal Lead",
-            vectorPartition: "/bio-fda-core (14.2 GB / 412 Docs)",
-            trustScore: "96.4% Verified Consensus",
-            createdAt: "Oct 14, 2024",
-            runsCount: 34,
+            lead: "Dr. David Ross",
             corpusCount: 412,
-            dossiersCount: 8,
+            createdAt: "Oct 14, 2024",
           });
         }
 
-        if (runsRes.status === "fulfilled" && Array.isArray(runsRes.value?.data)) {
-          setRuns(runsRes.value.data);
+        if (runsRes.status === "fulfilled") {
+          const list = runsRes.value?.data || runsRes.value?.items || [];
+          setRuns(Array.isArray(list) ? list : []);
         } else {
-          setRuns([
-            {
-              id: "run-01",
-              title: "FDA 510(k) Precedents for Autonomous Diagnostic Radiology Software",
-              status: "COMPLETED",
-              sourcesCount: 42,
-              claimsCount: 88,
-              confidence: 99.2,
-              timeAgo: "2h ago",
-            },
-            {
-              id: "run-02",
-              title: "SaMD Machine Learning Validation Gaps across Multi-Vendor MRI Scanners",
-              status: "COMPLETED",
-              sourcesCount: 38,
-              claimsCount: 64,
-              confidence: 94.8,
-              timeAgo: "Yesterday",
-            },
-            {
-              id: "run-03",
-              title: "Clinical Cohort Discrepancy Audit: Mayo vs Memorial Sloan Kettering",
-              status: "RUNNING",
-              sourcesCount: 29,
-              claimsCount: 41,
-              confidence: 96.1,
-              timeAgo: "Active",
-            },
-          ]);
+          setRuns([]);
         }
       } catch (err) {
         console.warn("Failed to load project details:", err);
-      } finally {
-        setLoading(false);
       }
     }
 
@@ -86,116 +52,73 @@ export default function ProjectDetailsPage() {
   }, [projectId]);
 
   return (
-    <div className="flex flex-col w-full gap-space-lg">
-      {/* Top Breadcrumb & Telemetry */}
-      <div className="flex flex-wrap items-center justify-between gap-space-sm pb-space-sm border-b border-outline-variant/30">
-        <div className="flex items-center gap-2 min-w-0">
-          <Link href="/dashboard" className="font-mono-meta text-mono-meta uppercase tracking-wider text-outline hover:text-primary">
-            Workspace
-          </Link>
-          <span className="font-mono-meta text-mono-meta text-outline-variant">/</span>
-          <Link href="/projects" className="font-mono-meta text-mono-meta uppercase tracking-wider text-outline hover:text-primary">
-            Projects
-          </Link>
-          <span className="font-mono-meta text-mono-meta text-outline-variant">/</span>
-          <span className="font-mono-meta text-mono-meta uppercase tracking-wider text-secondary font-semibold">
-            #{projectId.slice(0, 8)}
-          </span>
-          <span className="font-mono-meta text-mono-meta text-outline-variant">/</span>
-          <span className="font-mono-meta text-mono-meta uppercase tracking-widest text-on-surface font-semibold truncate">
-            {project?.name || "Clinical Precedents"}
-          </span>
-        </div>
-        <div className="flex items-center gap-space-md">
-          <div className="flex items-center gap-2 px-space-sm py-1 rounded bg-surface border border-outline-variant/40">
-            <span className="material-symbols-outlined text-[14px] text-secondary">dns</span>
-            <span className="font-mono-meta text-mono-meta text-on-surface-variant font-medium">Cluster-Omega-04</span>
-            <span className="font-mono-meta text-mono-meta text-outline">·</span>
-            <span className="font-mono-meta text-mono-meta text-secondary font-bold">14.2 GB VEC</span>
-          </div>
-          <div className="flex items-center gap-1.5 px-space-sm py-1 rounded bg-secondary-container/20 border border-secondary/30">
-            <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse" />
-            <span className="font-mono-meta text-mono-meta text-on-secondary-container font-semibold uppercase">
-              Swarm Sync · Online
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Editorial Project Header */}
-      <header className="bg-surface-container-lowest p-space-lg rounded-xl border border-outline-variant/50 relative overflow-hidden shadow-sm">
-        <div className="absolute -right-16 -top-16 w-80 h-80 rounded-full bg-secondary/5 blur-3xl pointer-events-none" />
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-space-lg relative z-10">
-          <div className="flex flex-col gap-space-xs max-w-4xl">
-            <div className="flex flex-wrap items-center gap-space-xs">
-              <span className="px-2 py-0.5 rounded bg-surface-container border border-outline-variant/60 font-mono-meta text-mono-meta text-on-surface uppercase tracking-wider font-medium">
-                {project?.domain || "BIO-INFORMATICS & FDA LAW"}
-              </span>
-              <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-secondary-container/30 border border-secondary/40 font-mono-meta text-mono-meta text-on-secondary-container font-semibold uppercase">
-                <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
-                ACTIVE SWARM
-              </span>
-              <span className="font-mono-meta text-mono-meta text-outline uppercase tracking-wider">
-                ID: #{projectId.slice(0, 8)}
-              </span>
-            </div>
-
-            <h1 className="font-headline-lg text-headline-lg text-on-surface font-normal tracking-tight pt-1">
-              {project?.name || "AI in Healthcare & Clinical Precedents"}
-            </h1>
-
-            <p className="font-body-md text-body-md text-on-surface-variant max-w-3xl leading-relaxed">
-              {project?.description ||
-                "Autonomous extraction and triangulation of 510(k) clearances, clinical trial cohort efficacy, and SaMD adaptive software regulation across peer-reviewed and FDA corpora."}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-y-2 gap-x-space-lg pt-space-sm font-mono-meta text-mono-meta text-on-surface-variant border-t border-outline-variant/20 mt-space-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="text-outline uppercase">Lead:</span>
-                <span className="text-on-surface font-medium">{project?.lead || "Dr. David Ross"}</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-outline uppercase">Vector Partition:</span>
-                <span className="text-on-surface font-medium">
-                  {project?.vectorPartition || "/bio-fda-core (14.2 GB / 412 Docs)"}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-outline uppercase">SLA Trust:</span>
-                <span className="text-secondary font-semibold">
-                  {project?.trustScore || "96.4% Verified Consensus"}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Action Suite */}
-          <div className="flex flex-wrap lg:flex-col items-stretch justify-start gap-space-xs shrink-0 pt-1">
-            <Link
-              href={`/research/new?projectId=${projectId}`}
-              className="flex items-center justify-center gap-2 px-space-md py-2 rounded bg-primary text-on-primary hover:bg-primary-container font-body-sm text-body-sm font-semibold transition-all shadow-sm"
-            >
-              <span className="material-symbols-outlined text-[16px]">add_circle</span>
-              <span>Launch New Research</span>
+    <div className="flex flex-col w-full space-y-10">
+      {/* Editorial Header */}
+      <header className="flex flex-col gap-6 pb-8 border-b border-neutral-200/80">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 tracking-wider uppercase">
+            <Link href="/dashboard" className="hover:text-neutral-900 transition-colors">
+              Workspace
             </Link>
+            <span>/</span>
+            <Link href="/projects" className="hover:text-neutral-900 transition-colors">
+              Projects
+            </Link>
+            <span>/</span>
+            <span className="text-teal-700 font-medium">#{projectId.slice(0, 8)}</span>
+          </div>
+
+          <div className="flex items-center gap-3">
             <Link
               href="/knowledge-base"
-              className="flex items-center justify-center gap-2 px-space-md py-2 rounded bg-surface border border-outline-variant/60 text-on-surface hover:bg-surface-container font-body-sm text-body-sm font-medium transition-all"
+              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
             >
-              <span className="material-symbols-outlined text-[16px] text-outline">schema</span>
-              <span>Explore Graph</span>
+              <span className="material-symbols-outlined text-base text-neutral-400">schema</span>
+              <span>Knowledge Graph</span>
             </Link>
+            <Link
+              href={`/research/new?projectId=${projectId}`}
+              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-neutral-900 text-white text-sm font-medium hover:bg-neutral-800 transition-all shadow-xs"
+            >
+              <span className="material-symbols-outlined text-base text-teal-400">add</span>
+              <span>New Research Run</span>
+            </Link>
+          </div>
+        </div>
+
+        <div className="max-w-4xl space-y-3">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
+              {project?.domain || "Bio-Informatics"}
+            </span>
+            <span className="text-xs text-neutral-400 font-mono">
+              Created {project?.createdAt || "Oct 2024"}
+            </span>
+          </div>
+
+          <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl text-neutral-900 font-normal tracking-tight leading-tight">
+            {project?.name || "AI in Healthcare & Clinical Precedents"}
+          </h1>
+
+          <p className="text-base sm:text-lg text-neutral-600 font-light leading-relaxed">
+            {project?.description ||
+              "Autonomous extraction and triangulation of 510(k) clearances, clinical trial cohort efficacy, and SaMD adaptive software regulation across peer-reviewed and FDA corpora."}
+          </p>
+
+          <div className="flex flex-wrap items-center gap-4 pt-2 text-xs font-mono text-neutral-500">
+            <span>Lead: {project?.lead || "Dr. David Ross"}</span>
+            <span>·</span>
+            <span>{project?.corpusCount || 412} Corpus Documents Indexed</span>
           </div>
         </div>
       </header>
 
       {/* Tabs */}
-      <nav className="flex items-center overflow-x-auto border-b border-outline-variant/50 gap-space-xs select-none">
+      <div className="flex items-center gap-2 border-b border-neutral-200">
         {[
-          { id: "overview", label: "Overview" },
           { id: "runs", label: "Research Runs", count: runs.length },
           { id: "docs", label: "Corpus Documents", count: project?.corpusCount || 412 },
-          { id: "dossiers", label: "Synthesized Dossiers", count: project?.dossiersCount || 8 },
+          { id: "overview", label: "Project Overview" },
         ].map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -203,77 +126,121 @@ export default function ProjectDetailsPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-space-md py-2.5 font-body-sm text-body-sm transition-colors border-b-2 flex items-center gap-1.5 whitespace-nowrap ${
+              className={`px-4 py-3 text-sm font-medium transition-all border-b-2 flex items-center gap-2 ${
                 active
-                  ? "border-secondary text-on-surface font-semibold bg-surface-container-lowest/60"
-                  : "border-transparent text-outline hover:text-on-surface"
+                  ? "border-neutral-900 text-neutral-900"
+                  : "border-transparent text-neutral-500 hover:text-neutral-900"
               }`}
             >
               <span>{tab.label}</span>
               {tab.count !== undefined && (
-                <span className="px-1.5 py-0.2 rounded bg-surface-container text-mono-meta font-mono-meta text-on-surface-variant font-medium">
+                <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-neutral-100 text-neutral-600">
                   {tab.count}
                 </span>
               )}
             </button>
           );
         })}
-      </nav>
+      </div>
 
-      {/* Runs under project */}
-      <div className="bg-surface-container-lowest rounded-xl border border-outline-variant/60 shadow-sm overflow-hidden">
-        <div className="p-space-md border-b border-outline-variant/40 flex items-center justify-between">
-          <h3 className="font-title-sm text-title-sm text-on-surface">Associated Research Runs</h3>
-          <Link
-            href={`/research/new?projectId=${projectId}`}
-            className="text-secondary font-label-md text-label-md hover:underline flex items-center gap-1"
-          >
-            <span>+ New Run in this Project</span>
-          </Link>
-        </div>
-        <div className="divide-y divide-outline-variant/30">
-          {runs.map((r) => (
-            <div
-              key={r.id}
-              className="p-space-md hover:bg-surface-container-low transition-colors flex flex-col md:flex-row md:items-center justify-between gap-space-sm"
-            >
-              <div className="min-w-0">
-                <Link
-                  href={r.status === "RUNNING" ? `/research/${r.id}` : `/reports/${r.id}`}
-                  className="font-body-md text-body-md font-medium text-on-surface hover:text-secondary truncate block"
-                >
-                  {r.title || r.query}
-                </Link>
-                <div className="flex items-center gap-3 mt-1 font-mono-meta text-mono-meta text-outline">
-                  <span>{r.sourcesCount || 38} sources</span>
-                  <span>·</span>
-                  <span>{r.claimsCount || 42} claims</span>
-                  <span>·</span>
-                  <span>Confidence: {r.confidence || 95.0}%</span>
+      {/* Research Runs List */}
+      {activeTab === "runs" && (
+        <div className="bg-white rounded-2xl border border-neutral-200/80 shadow-xs divide-y divide-neutral-100 overflow-hidden">
+          {runs.length === 0 ? (
+            <div className="p-12 text-center flex flex-col items-center justify-center gap-2">
+              <span className="material-symbols-outlined text-[24px] text-neutral-300">biotech</span>
+              <span className="text-xs font-medium text-neutral-700">No Research Runs in this Project</span>
+              <p className="text-[11px] text-neutral-400 font-light">
+                Launch a research run configured to this project to track hypotheses and evidence here.
+              </p>
+              <Link
+                href="/research/new"
+                className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#121316] text-white text-xs font-medium hover:bg-neutral-800 transition-colors"
+              >
+                + Launch Research
+              </Link>
+            </div>
+          ) : (
+            runs.map((r) => (
+              <div
+                key={r.id}
+                className="p-6 sm:p-8 hover:bg-neutral-50/50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-6"
+              >
+                <div className="space-y-2 min-w-0">
+                  <Link
+                    href={r.status === "RUNNING" ? `/research/${r.id}` : `/reports/${r.id}`}
+                    className="font-serif text-xl text-neutral-900 hover:text-teal-800 transition-colors font-normal block leading-snug"
+                  >
+                    {r.title || r.query}
+                  </Link>
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-neutral-400">
+                    <span>{r.sourcesCount || 0} sources</span>
+                    <span>·</span>
+                    <span>{r.claimsCount || 0} claims</span>
+                    <span>·</span>
+                    <span className="text-teal-700 font-medium">Confidence: {r.confidence || 95.0}%</span>
+                    <span>·</span>
+                    <span>{r.date || "Recently"}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
+                      r.status === "COMPLETED"
+                        ? "bg-neutral-100 text-neutral-700"
+                        : "bg-teal-50 text-teal-800 border border-teal-200/60"
+                    }`}
+                  >
+                    {r.status || "Completed"}
+                  </span>
+                  <Link
+                    href={r.status === "RUNNING" ? `/research/${r.id}` : `/reports/${r.id}`}
+                    className="px-4 py-2 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors shadow-xs"
+                  >
+                    {r.status === "RUNNING" ? "Monitor Run" : "View Dossier"}
+                  </Link>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span
-                  className={`px-2 py-0.5 rounded font-mono-meta text-[10px] uppercase font-bold border ${
-                    r.status === "COMPLETED"
-                      ? "bg-secondary/15 text-secondary border-secondary/30"
-                      : "bg-secondary-container/50 text-on-secondary-container border-secondary/40"
-                  }`}
-                >
-                  {r.status}
-                </span>
-                <Link
-                  href={`/reports/${r.id}`}
-                  className="px-3 py-1 rounded bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-label-md transition-colors"
-                >
-                  Dossier
-                </Link>
-              </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
-      </div>
+      )}
+
+      {/* Corpus Tab */}
+      {activeTab === "docs" && (
+        <div className="bg-white p-8 sm:p-10 rounded-2xl border border-neutral-200/80 shadow-xs space-y-6">
+          <div className="flex items-center justify-between">
+            <h3 className="font-serif text-xl text-neutral-900 font-normal">
+              Indexed Corpus Documents
+            </h3>
+            <Link
+              href="/knowledge-base"
+              className="text-xs font-mono text-teal-700 hover:underline font-medium"
+            >
+              Open Full Knowledge Base →
+            </Link>
+          </div>
+          <p className="text-sm text-neutral-600 leading-relaxed max-w-3xl">
+            This project contains {project?.corpusCount || 412} normalized medical and regulatory preprints, 510(k) summary PDFs, and clinical trial cohorts indexed for fast retrieval.
+          </p>
+        </div>
+      )}
+
+      {/* Overview Tab */}
+      {activeTab === "overview" && (
+        <div className="bg-white p-8 sm:p-10 rounded-2xl border border-neutral-200/80 shadow-xs space-y-6">
+          <h3 className="font-serif text-xl text-neutral-900 font-normal">Project Scope</h3>
+          <p className="text-base text-neutral-700 leading-relaxed max-w-3xl">
+            {project?.description}
+          </p>
+          <div className="pt-4 border-t border-neutral-100 flex items-center gap-6 text-xs font-mono text-neutral-500">
+            <span>Lead: {project?.lead}</span>
+            <span>·</span>
+            <span>Created: {project?.createdAt}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
-

@@ -80,7 +80,7 @@ export class DocumentService {
     const where = {
       workspace: {
         OR: [{ ownerId: userId }, { members: { some: { userId } } }],
-        ...(query.workspaceId ? { id: query.workspaceId } : {}),
+        ...(query.workspaceId && query.workspaceId !== "ws_default_01" ? { id: query.workspaceId } : {}),
       },
       ...(query.projectId ? { projectId: query.projectId } : {}),
       ...(query.status ? { status: query.status } : {}),

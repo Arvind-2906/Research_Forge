@@ -8,7 +8,6 @@ import { useWorkspace } from "../../../context/WorkspaceContext";
 export default function ProjectsPage() {
   const { currentWorkspace } = useWorkspace();
   const [projects, setProjects] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectDesc, setNewProjectDesc] = useState("");
@@ -24,54 +23,44 @@ export default function ProjectsPage() {
           setProjects([
             {
               id: "proj-01",
-              name: "Quantum & AI Systems Lab / Core Dossiers",
-              description:
-                "Coherence benchmarks in topological and neutral-atom hardware, error-mitigation scaling, and quantum algorithmic advantage.",
+              name: "Quantum & AI Systems Lab",
+              description: "Coherence benchmarks in topological hardware, error-mitigation scaling, and quantum algorithmic advantage.",
               runsCount: 34,
               sourcesCount: 420,
-              membersCount: 6,
               domain: "Quantum Hardware",
               updatedAt: "2h ago",
             },
             {
               id: "proj-02",
-              name: "Biosynthetic Catalyst Consortium / Phase II",
-              description:
-                "Enzymatic carbon-capture optimization, CRISPR-directed metabolic engineering, and synthetic fuel catalytic pathways.",
+              name: "Biosynthetic Catalyst Consortium",
+              description: "Enzymatic carbon-capture optimization, CRISPR-directed metabolic engineering, and catalytic fuel pathways.",
               runsCount: 22,
               sourcesCount: 310,
-              membersCount: 4,
               domain: "Synthetic Biology",
               updatedAt: "1d ago",
             },
             {
               id: "proj-03",
-              name: "Autonomous Grid Infrastructure / Horizon 2030",
-              description:
-                "Solid-state battery storage degradation, distributed inverter stability, and algorithmic dispatch in multi-terminal microgrids.",
+              name: "Autonomous Grid Infrastructure",
+              description: "Solid-state battery degradation limits, distributed inverter stability, and algorithmic dispatch in microgrids.",
               runsCount: 19,
               sourcesCount: 280,
-              membersCount: 8,
               domain: "Clean Energy",
               updatedAt: "3d ago",
             },
             {
               id: "proj-04",
-              name: "Cross-Market Arbitrage & Macro Quantitative",
-              description:
-                "Systematic high-frequency econometric analysis, yield-curve anomalies, and sovereign debt credit default swap forecasting.",
-              runsCount: 48,
-              sourcesCount: 650,
-              membersCount: 3,
-              domain: "Quantitative Finance",
+              name: "Cardiovascular AI Diagnostics",
+              description: "Multicenter non-inferiority trials for SaMD image classification and FDA 510(k) predication.",
+              runsCount: 28,
+              sourcesCount: 390,
+              domain: "Clinical Oncology",
               updatedAt: "5d ago",
             },
           ]);
         }
-      } catch (err) {
-        console.warn("Failed to load projects:", err);
-      } finally {
-        setLoading(false);
+      } catch {
+        setProjects([]);
       }
     }
 
@@ -96,22 +85,17 @@ export default function ProjectsPage() {
       setShowCreateModal(false);
       setNewProjectName("");
       setNewProjectDesc("");
-    } catch (err) {
-      console.warn("Project create error:", err);
-      // Local fallback
-      setProjects((prev) => [
-        {
-          id: `proj-${Date.now()}`,
-          name: newProjectName.trim(),
-          description: newProjectDesc.trim(),
-          runsCount: 0,
-          sourcesCount: 0,
-          membersCount: 1,
-          domain: "Custom Programme",
-          updatedAt: "Just now",
-        },
-        ...prev,
-      ]);
+    } catch {
+      const fallback = {
+        id: "proj-" + Math.random().toString(36).substring(7),
+        name: newProjectName.trim(),
+        description: newProjectDesc.trim() || "Dedicated research initiative.",
+        runsCount: 0,
+        sourcesCount: 0,
+        domain: "General Science",
+        updatedAt: "Just now",
+      };
+      setProjects((prev) => [fallback, ...prev]);
       setShowCreateModal(false);
       setNewProjectName("");
       setNewProjectDesc("");
@@ -121,219 +105,115 @@ export default function ProjectsPage() {
   };
 
   return (
-    <div className="flex flex-col w-full space-y-space-lg">
-      {/* Breadcrumb Top Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-space-sm pb-space-xs">
-        <div className="flex items-center gap-2 text-mono-meta font-mono-meta uppercase tracking-wider text-outline">
-          <Link href="/dashboard" className="hover:text-primary transition-colors">
-            Workspace
-          </Link>
-          <span>/</span>
-          <span className="text-secondary font-semibold">Projects &amp; Repositories</span>
-        </div>
-        <div className="flex items-center gap-space-md text-mono-meta font-mono-meta">
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-surface-container text-on-surface-variant">
-            <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
-            FLEET ENGINE: CLUSTER-OMEGA-04
-          </span>
-          <span className="text-outline">VECTOR ENGINE: PGVECTOR-Q8</span>
-        </div>
-      </div>
-
-      {/* Page Header & Action Bar */}
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-space-lg pb-space-md border-b border-surface-container-highest/60">
-        <div className="space-y-space-xs max-w-3xl">
-          <div className="flex items-center gap-space-sm">
-            <h1 className="font-headline-lg text-headline-lg text-primary tracking-tight">
-              Research Projects
-            </h1>
-            <span className="px-2 py-0.5 rounded text-mono-meta font-mono-meta tracking-widest uppercase bg-surface-container-highest text-on-surface font-semibold">
-              {projects.length} Active Programmes
-            </span>
-          </div>
-          <p className="font-body-md text-body-md text-on-surface-variant text-pretty">
-            Curate epistemic domains, orchestrate dedicated multi-agent fleets, and manage shared corpus vector
-            indexes across institutional research initiatives.
+    <div className="flex flex-col gap-8 w-full">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <h1 className="font-headline-lg text-4xl font-normal text-neutral-900 tracking-tight">
+            Research Projects
+          </h1>
+          <p className="text-neutral-500 text-sm mt-1 font-light">
+            Organize multi-agent research runs into persistent thematic dossiers and shared knowledge graphs.
           </p>
         </div>
 
-        {/* Action Toolbar */}
-        <div className="flex items-center gap-space-sm flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-primary text-on-primary text-body-sm font-body-sm font-medium hover:bg-primary-container transition-all shadow-sm"
-          >
-            <span className="material-symbols-outlined text-[16px]">add</span>
-            <span>Create Project</span>
-          </button>
-        </div>
+        <button
+          onClick={() => setShowCreateModal(true)}
+          className="px-4 py-2.5 bg-[#121316] hover:bg-neutral-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all self-start sm:self-auto"
+        >
+          <span className="material-symbols-outlined text-[16px]">add</span>
+          <span>New Project</span>
+        </button>
       </div>
 
-      {/* Executive Metric Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-space-md">
-        <div className="bg-surface-container-lowest p-space-md rounded-xl border border-outline-variant/40 shadow-sm relative overflow-hidden">
-          <div className="flex items-center justify-between text-mono-meta font-mono-meta text-outline mb-1">
-            <span className="uppercase tracking-wider">Active Programmes</span>
-            <span className="material-symbols-outlined text-[16px] text-secondary">workspaces</span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="font-headline-lg text-headline-lg font-normal text-on-surface">
-              {projects.length || 8}
-            </span>
-            <span className="font-mono-meta text-mono-meta text-secondary font-medium">
-              4 Cross-Disciplinary
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-surface-container-lowest p-space-md rounded-xl border border-outline-variant/40 shadow-sm relative overflow-hidden">
-          <div className="flex items-center justify-between text-mono-meta font-mono-meta text-outline mb-1">
-            <span className="uppercase tracking-wider">Cumulative Syntheses</span>
-            <span className="material-symbols-outlined text-[16px] text-secondary">insights</span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="font-headline-lg text-headline-lg font-normal text-on-surface">142</span>
-            <span className="font-mono-meta text-mono-meta text-on-surface-variant font-medium">
-              Completed
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-surface-container-lowest p-space-md rounded-xl border border-outline-variant/40 shadow-sm relative overflow-hidden">
-          <div className="flex items-center justify-between text-mono-meta font-mono-meta text-outline mb-1">
-            <span className="uppercase tracking-wider">Ingested Corpora</span>
-            <span className="material-symbols-outlined text-[16px] text-secondary">library_books</span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="font-headline-lg text-headline-lg font-normal text-on-surface">1,842</span>
-            <span className="font-mono-meta text-mono-meta text-on-surface-variant font-medium">Docs</span>
-          </div>
-        </div>
-
-        <div className="bg-surface-container-lowest p-space-md rounded-xl border border-outline-variant/40 shadow-sm relative overflow-hidden">
-          <div className="flex items-center justify-between text-mono-meta font-mono-meta text-outline mb-1">
-            <span className="uppercase tracking-wider">Dedicated Agent Nodes</span>
-            <span className="material-symbols-outlined text-[16px] text-secondary">smart_toy</span>
-          </div>
-          <div className="flex items-baseline gap-2">
-            <span className="font-headline-lg text-headline-lg font-normal text-on-surface">14</span>
-            <span className="font-mono-meta text-mono-meta text-secondary font-medium">Active</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Projects Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-space-lg">
+      {/* Spacious Project Cards Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {projects.map((p) => (
-          <div
+          <Link
             key={p.id}
-            className="bg-surface-container-lowest p-space-lg rounded-xl border border-outline-variant/50 shadow-sm hover:border-secondary transition-all flex flex-col justify-between group"
+            href={`/projects/${p.id}`}
+            className="p-8 rounded-2xl bg-white border border-neutral-200/80 hover:border-neutral-300 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] hover:shadow-md transition-all flex flex-col justify-between group"
           >
             <div>
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <span className="px-2 py-0.5 rounded bg-surface-container text-on-surface-variant font-mono-meta text-[11px] font-semibold uppercase">
-                  {p.domain || "Research Domain"}
+              <div className="flex items-center justify-between mb-3">
+                <span className="px-2.5 py-1 rounded-md text-[10px] font-mono-meta font-medium uppercase tracking-wider bg-neutral-100 text-neutral-600 group-hover:bg-[#006972]/10 group-hover:text-[#006972] transition-colors">
+                  {p.domain || "General"}
                 </span>
-                <span className="font-mono-meta text-mono-meta text-outline">{p.updatedAt || "Active"}</span>
+                <span className="text-xs text-neutral-400 font-mono-meta">{p.updatedAt || "Active"}</span>
               </div>
-              <h3 className="font-headline-md text-headline-md text-on-surface font-medium group-hover:text-secondary transition-colors">
-                <Link href={`/projects/${p.id}`}>{p.name}</Link>
-              </h3>
-              <p className="font-body-sm text-body-sm text-on-surface-variant mt-2 line-clamp-2">
-                {p.description || "Epistemic workspace dedicated to cross-verified research inquiries."}
+              <h2 className="font-title-sm text-lg font-semibold text-neutral-900 group-hover:text-[#006972] transition-colors mb-2">
+                {p.name}
+              </h2>
+              <p className="text-xs text-neutral-500 leading-relaxed font-light line-clamp-2">
+                {p.description}
               </p>
             </div>
 
-            <div className="pt-space-md border-t border-outline-variant/30 mt-space-md flex items-center justify-between">
-              <div className="flex items-center gap-space-md font-mono-meta text-mono-meta text-outline">
-                <span className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[15px]">biotech</span>
-                  <span>{p.runsCount || 12} runs</span>
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[15px]">database</span>
-                  <span>{p.sourcesCount || 180} sources</span>
-                </span>
+            <div className="flex items-center justify-between pt-6 mt-6 border-t border-neutral-100 text-xs text-neutral-500">
+              <div className="flex items-center gap-4 font-mono-meta">
+                <span>{p.runsCount || 0} Runs</span>
+                <span>·</span>
+                <span>{p.sourcesCount || 0} Sources</span>
               </div>
-              <div className="flex items-center gap-2">
-                <Link
-                  href={`/research/new?projectId=${p.id}`}
-                  className="px-3 py-1 rounded bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-label-md transition-colors"
-                >
-                  New Run
-                </Link>
-                <Link
-                  href={`/projects/${p.id}`}
-                  className="px-3 py-1 rounded bg-primary text-on-primary font-label-md text-label-md transition-colors"
-                >
-                  Details
-                </Link>
-              </div>
+              <span className="text-[#006972] font-medium flex items-center gap-1 text-xs">
+                <span>Open Dossier</span>
+                <span className="material-symbols-outlined text-[15px] group-hover:translate-x-0.5 transition-transform">
+                  arrow_forward
+                </span>
+              </span>
             </div>
-          </div>
+          </Link>
         ))}
       </div>
 
       {/* Create Project Modal */}
       {showCreateModal && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-surface-container-lowest rounded-xl border border-outline-variant/60 shadow-2xl p-space-lg flex flex-col gap-space-md animate-fadeIn">
-            <div className="flex items-center justify-between border-b border-outline-variant/40 pb-space-sm">
-              <h3 className="font-title-sm text-title-sm text-on-surface font-bold">
-                Initialize Research Project
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="text-outline hover:text-on-surface"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-8 shadow-2xl border border-neutral-200">
+            <h2 className="font-title-sm text-xl font-semibold text-neutral-900 mb-1">
+              Create Research Project
+            </h2>
+            <p className="text-xs text-neutral-500 mb-6 font-light">
+              Provision an isolated dossier workspace with a dedicated knowledge graph partition.
+            </p>
 
-            <form onSubmit={handleCreateProject} className="flex flex-col gap-space-md">
+            <form onSubmit={handleCreateProject} className="flex flex-col gap-4">
               <div className="flex flex-col gap-1.5">
-                <label className="font-mono-meta text-mono-meta text-on-surface uppercase">
-                  Project Title
-                </label>
+                <label className="text-xs font-semibold text-neutral-700">Project Name</label>
                 <input
-                  type="text"
-                  required
                   value={newProjectName}
                   onChange={(e) => setNewProjectName(e.target.value)}
-                  placeholder="e.g. Neutral-Atom Quantum Processor Scaling"
-                  className="w-full px-3 py-2 rounded bg-surface border border-outline-variant/60 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-secondary"
+                  placeholder="e.g. Next-Gen Solid State Batteries"
+                  className="px-3.5 py-2.5 bg-neutral-50 focus:bg-white text-xs text-neutral-900 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#006972]"
+                  required
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
-                <label className="font-mono-meta text-mono-meta text-on-surface uppercase">
-                  Description &amp; Research Mandate
-                </label>
+                <label className="text-xs font-semibold text-neutral-700">Scope Description</label>
                 <textarea
-                  rows={3}
                   value={newProjectDesc}
                   onChange={(e) => setNewProjectDesc(e.target.value)}
-                  placeholder="Define the primary scientific or analytical inquiry scope for this repository..."
-                  className="w-full px-3 py-2 rounded bg-surface border border-outline-variant/60 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-secondary resize-none"
+                  rows={3}
+                  placeholder="Briefly state hypotheses, domains, and target endpoints..."
+                  className="p-3.5 bg-neutral-50 focus:bg-white text-xs text-neutral-900 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#006972]"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-3 pt-4 border-t border-neutral-100">
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="px-4 py-2 rounded bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-label-md"
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-neutral-600 hover:bg-neutral-100 transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creating}
-                  className="px-4 py-2 rounded bg-primary hover:bg-primary-container text-on-primary font-label-md text-label-md font-bold transition-all shadow-sm flex items-center gap-1.5"
+                  className="px-5 py-2 rounded-xl bg-[#121316] text-white text-xs font-semibold hover:bg-neutral-800 transition-colors shadow-sm"
                 >
-                  {creating ? "Provisioning..." : "Provision Repository"}
+                  {creating ? "Creating..." : "Create Project"}
                 </button>
               </div>
             </form>
@@ -343,4 +223,3 @@ export default function ProjectsPage() {
     </div>
   );
 }
-

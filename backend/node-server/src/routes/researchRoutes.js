@@ -6,12 +6,18 @@ const router = Router();
 
 router.use(requireAuth);
 
-// Runs collection routes
+// Runs collection routes (support both /api/research/runs and /api/research without redirects)
 router.post("/runs", ResearchController.createRun);
 router.get("/runs", ResearchController.listRuns);
+router.delete("/runs", ResearchController.deleteAllRuns);
+
+router.post("/", ResearchController.createRun);
+router.get("/", ResearchController.listRuns);
+router.delete("/", ResearchController.deleteAllRuns);
 
 // Run lifecycle and operations
 router.get("/runs/:runId", ResearchController.getRunById);
+router.delete("/runs/:runId", ResearchController.deleteRun);
 router.post("/runs/:runId/start", ResearchController.startRun);
 router.post("/runs/:runId/pause", ResearchController.pauseRun);
 router.post("/runs/:runId/resume", ResearchController.resumeRun);

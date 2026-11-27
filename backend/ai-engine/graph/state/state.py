@@ -8,6 +8,28 @@ import operator
 from typing import TypedDict, Annotated, Optional, Dict, Any, List
 
 
+def take_last(left: Any, right: Any) -> Any:
+    """Reducer that accepts the latest non-null update in parallel branches."""
+    return right if right is not None else left
+
+
+def merge_str_lists(left: Optional[List[str]], right: Optional[List[str]]) -> List[str]:
+    """Reducer that merges lists of strings preserving uniqueness."""
+    res = list(left) if left else []
+    for item in (right or []):
+        if item not in res:
+            res.append(item)
+    return res
+
+
+def merge_dicts(left: Optional[Dict[str, Any]], right: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Reducer that merges dictionaries."""
+    res = dict(left) if left else {}
+    if right:
+        res.update(right)
+    return res
+
+
 class ResearchState(TypedDict, total=False):
     """Central state passed across all LangGraph nodes."""
 
@@ -28,11 +50,11 @@ class ResearchState(TypedDict, total=False):
     plan_approved: bool
     requires_approval: bool
 
-    # Agent coordination
-    active_agents: List[str]
-    agent_results: Dict[str, Any]
-    current_phase: str
-    current_status: str
+    # Agent coordination (concurrency-safe reducers for parallel branch fan-in)
+    active_agents: Annotated[List[str], merge_str_lists]
+    agent_results: Annotated[Dict[str, Any], merge_dicts]
+    current_phase: Annotated[str, take_last]
+    current_status: Annotated[str, take_last]
 
     # Information gathering (accumulated via operator.add reducer)
     search_queries: Annotated[List[str], operator.add]
@@ -40,24 +62,24 @@ class ResearchState(TypedDict, total=False):
     extracted_sources: Annotated[List[Dict[str, Any]], operator.add]
     source_chunks: Annotated[List[Dict[str, Any]], operator.add]
 
-    # Evidence and verification (accumulated via operator.add reducer)
+    # Evidence and verification
     claims: Annotated[List[Dict[str, Any]], operator.add]
     evidence: Annotated[List[Dict[str, Any]], operator.add]
-    verification_results: List[Dict[str, Any]]
-    contradictions: List[Dict[str, Any]]
-    research_gaps: List[str]
+    verification_results: Annotated[List[Dict[str, Any]], take_last]
+    contradictions: Annotated[List[Dict[str, Any]], take_last]
+    research_gaps: Annotated[List[str], take_last]
 
     # Control loops and budget limits
-    research_iterations: int
+    research_iterations: Annotated[int, take_last]
     max_iterations: int
     is_paused: bool
     is_cancelled: bool
 
     # Synthesis, citation validation, and reporting
-    synthesis: Optional[Dict[str, Any]]
-    citations: List[Dict[str, Any]]
-    report: Optional[Dict[str, Any]]
-    quality_review: Optional[Dict[str, Any]]
+    synthesis: Annotated[Optional[Dict[str, Any]], take_last]
+    citations: Annotated[List[Dict[str, Any]], take_last]
+    report: Annotated[Optional[Dict[str, Any]], take_last]
+    quality_review: Annotated[Optional[Dict[str, Any]], take_last]
 
     # Diagnostics and errors
     errors: Annotated[List[str], operator.add]

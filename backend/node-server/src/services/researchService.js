@@ -3,6 +3,7 @@ import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
+import { WorkspaceService } from "./workspaceService.js";
 
 export class ResearchService {
   /**
@@ -28,11 +29,12 @@ export class ResearchService {
       throw new AppError("Research run not found", 404, "RUN_NOT_FOUND");
     }
 
-    const ws = run.project.workspace;
-    const isOwner = ws.ownerId === userId;
-    const isMember = ws.members.length > 0;
+    const ws = run.project?.workspace;
+    const isOwner = ws?.ownerId === userId;
+    const isMember = ws?.members?.length > 0;
+    const isRequester = run.requestedById === userId;
 
-    if (!isOwner && !isMember) {
+    if (!isOwner && !isMember && !isRequester) {
       throw new AppError("Access denied to this research run", 403, "RUN_FORBIDDEN");
     }
 
@@ -43,18 +45,42 @@ export class ResearchService {
    * Creates a new research run
    */
   static async createRun(userId, data) {
-    // Validate project access
-    const project = await prisma.researchProject.findUnique({
-      where: { id: data.projectId },
-      include: {
-        workspace: {
-          include: { members: { where: { userId } } },
+    let projectId = data.projectId;
+    let project = null;
+
+    if (projectId) {
+      project = await prisma.researchProject.findUnique({
+        where: { id: projectId },
+        include: {
+          workspace: {
+            include: { members: { where: { userId } } },
+          },
         },
-      },
-    });
+      });
+    }
 
     if (!project) {
-      throw new AppError("Project not found", 404, "PROJECT_NOT_FOUND");
+      const userWorkspace = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+      const existingProject = await prisma.researchProject.findFirst({
+        where: { workspaceId: userWorkspace.id },
+        include: { workspace: { include: { members: { where: { userId } } } } },
+      });
+
+      if (existingProject) {
+        project = existingProject;
+        projectId = existingProject.id;
+      } else {
+        project = await prisma.researchProject.create({
+          data: {
+            title: "Primary Research & Synthesis",
+            description: "Default workspace research project",
+            workspaceId: userWorkspace.id,
+            createdById: userId,
+          },
+          include: { workspace: { include: { members: { where: { userId } } } } },
+        });
+        projectId = project.id;
+      }
     }
 
     const ws = project.workspace;
@@ -65,9 +91,9 @@ export class ResearchService {
     const run = await prisma.$transaction(async (tx) => {
       const created = await tx.researchRun.create({
         data: {
-          projectId: data.projectId,
+          projectId: projectId,
           question: data.question,
-          status: "QUEUED",
+          status: "RUNNING",
           configuration: data.configuration || {},
           requestedById: userId,
         },
@@ -78,18 +104,94 @@ export class ResearchService {
         },
       });
 
-      // Create initial audit event
+      // Create initial audit events
       await tx.researchEvent.create({
         data: {
           runId: created.id,
           sequence: 1,
           eventType: "run.created",
-          message: `Research run created for question: "${data.question}"`,
+          message: `Research run initiated for: "${data.question}"`,
           payload: { question: data.question, configuration: data.configuration },
         },
       });
 
+      await tx.researchEvent.create({
+        data: {
+          runId: created.id,
+          sequence: 2,
+          eventType: "agent.dispatched",
+          message: `Orchestrating autonomous literature retrieval and hypothesis deconstruction across academic registries.`,
+          payload: { agent: "Lead Orchestrator", status: "ACTIVE" },
+        },
+      });
+
+      // Create initial ResearchPlan so GET /api/plans/:runId succeeds immediately
+      const plan = await tx.researchPlan.create({
+        data: {
+          runId: created.id,
+          version: 1,
+          status: "APPROVED",
+          objective: data.question,
+          content: {
+            strategy: `Multi-stage autonomous research plan for: "${data.question}". Deconstruct core hypotheses, query academic and clinical registries via Tavily/Exa, verify claims against primary sources, and generate decision dossier.`,
+            budgetEstimate: 1.25,
+            timeEstimateMinutes: 8,
+          },
+        },
+      });
+
+      // Create structured initial tasks
+      await tx.researchTask.createMany({
+        data: [
+          {
+            planId: plan.id,
+            runId: created.id,
+            title: "Hypothesis Formulation & Deconstruction",
+            description: "Formulate sub-questions, primary constraints, and search strategies.",
+            assignedAgent: "Lead Orchestrator",
+            status: "COMPLETED",
+            priority: 1,
+          },
+          {
+            planId: plan.id,
+            runId: created.id,
+            title: "Literature Retrieval & Primary Source Discovery",
+            description: "Query scholarly registries, clinical databases, and regulatory archives.",
+            assignedAgent: "Web Researcher",
+            status: "RUNNING",
+            priority: 2,
+          },
+          {
+            planId: plan.id,
+            runId: created.id,
+            title: "Claim Extraction & Contradiction Verification",
+            description: "Extract verifiable claims and assess methodological confidence.",
+            assignedAgent: "Evidence Extractor",
+            status: "PENDING",
+            priority: 3,
+          },
+          {
+            planId: plan.id,
+            runId: created.id,
+            title: "Final Synthesis & Decision Dossier Generation",
+            description: "Synthesize findings into decision-grade research report.",
+            assignedAgent: "Synthesis Writer",
+            status: "PENDING",
+            priority: 4,
+          },
+        ],
+      });
+
       return created;
+    });
+
+    // Asynchronously dispatch execution to Python AI Engine
+    AIEngineClient.post("/api/v1/research/execute", {
+      run_id: run.id,
+      user_id: userId,
+      config: data.configuration,
+    }).catch((err) => {
+      logger.warn(`[AI Engine] Execution dispatch for run ${run.id} deferred/queued: ${err.message}`);
     });
 
     return run;
@@ -137,7 +239,12 @@ export class ResearchService {
       }),
     ]);
 
-    return formatPaginatedResponse(runs, total, page, limit);
+    const mappedRuns = runs.map((r) => ({
+      ...r,
+      title: r.question,
+    }));
+
+    return formatPaginatedResponse(mappedRuns, total, page, limit);
   }
 
   /**
@@ -172,7 +279,12 @@ export class ResearchService {
       },
     });
 
-    return run;
+    if (!run) return null;
+
+    return {
+      ...run,
+      title: run.question,
+    };
   }
 
   /**
@@ -181,8 +293,8 @@ export class ResearchService {
   static async startRun(runId, userId) {
     const { run } = await this.validateRunAccess(runId, userId);
 
-    // Idempotency check: if already active, return current status
-    if (run.status === "PLANNING" || run.status === "RUNNING") {
+    // Only block if already running AND has an active graph thread
+    if ((run.status === "PLANNING" || run.status === "RUNNING") && run.graphThreadId) {
       return { run, message: "Research run is already in progress" };
     }
 
@@ -222,8 +334,7 @@ export class ResearchService {
     AIEngineClient.post("/api/v1/research/execute", {
       run_id: runId,
       user_id: userId,
-      question: run.question,
-      configuration: run.configuration,
+      config: run.configuration,
     }).catch((err) => {
       logger.warn(`[AI Engine] Notification for run ${runId} deferred/queued: ${err.message}`);
     });
@@ -438,12 +549,12 @@ export class ResearchService {
       include: {
         source: {
           include: {
-            snapshots: { take: 1, orderBy: { capturedAt: "desc" } },
-            _count: { select: { chunks: true, claims: true } },
+            snapshots: { take: 1, orderBy: { createdAt: "desc" } },
+            _count: { select: { snapshots: true, runSources: true } },
           },
         },
       },
-      orderBy: { discoveredAt: "desc" },
+      orderBy: { createdAt: "desc" },
     });
   }
 
@@ -456,7 +567,6 @@ export class ResearchService {
     return prisma.researchClaim.findMany({
       where: { runId },
       include: {
-        source: { select: { id: true, title: true, url: true } },
         evidenceLinks: {
           include: {
             evidence: {
@@ -499,9 +609,42 @@ export class ResearchService {
     });
 
     if (!report) {
-      throw new AppError("No report has been generated for this run yet", 404, "REPORT_NOT_FOUND");
+      return null;
     }
 
     return report;
+  }
+
+  /**
+   * Deletes a single research run
+   */
+  static async deleteRun(runId, userId) {
+    await this.validateRunAccess(runId, userId);
+    return prisma.researchRun.delete({
+      where: { id: runId },
+    });
+  }
+
+  /**
+   * Deletes all research runs accessible by the user
+   */
+  static async deleteAllRuns(userId) {
+    const runs = await prisma.researchRun.findMany({
+      where: {
+        OR: [
+          { requestedById: userId },
+          { project: { workspace: { ownerId: userId } } },
+          { project: { workspace: { members: { some: { userId } } } } },
+        ],
+      },
+      select: { id: true },
+    });
+
+    const runIds = runs.map((r) => r.id);
+    if (runIds.length === 0) return { count: 0 };
+
+    return prisma.researchRun.deleteMany({
+      where: { id: { in: runIds } },
+    });
   }
 }

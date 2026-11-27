@@ -87,7 +87,8 @@ async def gap_analysis_node(state: ResearchState) -> Dict[str, Any]:
     )
 
     update: Dict[str, Any] = {
-        "research_gaps": output.identified_gaps,
+        "research_iterations": current_iter + 1,
+        "research_gaps": output.identified_gaps if output.needs_more_research else [],
         "current_phase": "GAP_ANALYSIS",
         "current_status": "GAP_ANALYSIS_COMPLETED",
         "active_agents": ["GapAnalysisAgent"],

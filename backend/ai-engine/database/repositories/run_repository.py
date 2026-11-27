@@ -17,14 +17,16 @@ class RunRepository:
     """Provides database operations for ResearchRun and ResearchPlan."""
 
     async def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
-        """Fetches a single ResearchRun by ID."""
+        """Fetches a single ResearchRun by ID along with workspaceId."""
         query = """
-            SELECT id, question, status, configuration, "configurationVersion",
-                   "graphThreadId", "startedAt", "pausedAt", "completedAt",
-                   "errorCode", "errorMessage", "totalTokens", metadata,
-                   "projectId", "requestedById", "createdAt", "updatedAt"
-            FROM "ResearchRun"
-            WHERE id = %s
+            SELECT r.id, r.question, r.status, r.configuration, r."configurationVersion",
+                   r."graphThreadId", r."startedAt", r."pausedAt", r."completedAt",
+                   r."errorCode", r."errorMessage", r."totalTokens", r.metadata,
+                   r."projectId", r."requestedById", r."createdAt", r."updatedAt",
+                   p."workspaceId"
+            FROM "ResearchRun" r
+            LEFT JOIN "ResearchProject" p ON r."projectId" = p.id
+            WHERE r.id = %s
         """
         async with db.get_connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:

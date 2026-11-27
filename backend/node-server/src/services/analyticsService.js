@@ -1,22 +1,26 @@
 import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
+import { WorkspaceService } from "./workspaceService.js";
 
 export class AnalyticsService {
   /**
    * Validates user membership or ownership in the workspace
    */
   static async validateWorkspaceAccess(workspaceId, userId) {
-    const ws = await prisma.workspace.findUnique({
-      where: { id: workspaceId },
-      include: { members: { where: { userId } } },
-    });
+    let ws = null;
+    if (workspaceId && workspaceId !== "ws_default_01") {
+      ws = await prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: { members: { where: { userId } } },
+      });
+    }
 
     if (!ws) {
-      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+      ws = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
     }
 
     const isOwner = ws.ownerId === userId;
-    const isMember = ws.members.length > 0;
+    const isMember = ws.members?.length > 0;
 
     if (!isOwner && !isMember) {
       throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
@@ -29,10 +33,11 @@ export class AnalyticsService {
    * Retrieves high-level workspace analytics summary
    */
   static async getOverview(workspaceId, userId) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
-    const projectWhere = { workspaceId };
-    const runWhere = { project: { workspaceId } };
+    const projectWhere = { workspaceId: targetWorkspaceId };
+    const runWhere = { project: { workspaceId: targetWorkspaceId } };
 
     // Sequential queries for Neon PgBouncer stability
     const totalProjects = await prisma.researchProject.count({ where: projectWhere });

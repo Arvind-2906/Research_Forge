@@ -3,7 +3,7 @@ import { api } from "../lib/api/client";
 export const reportService = {
   async list() {
     const res = await api.get("/reports");
-    return res.data || [];
+    return res.data || res.items || [];
   },
 
   async getById(reportId) {

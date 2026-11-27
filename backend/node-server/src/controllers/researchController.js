@@ -18,7 +18,7 @@ export class ResearchController {
   static async listRuns(req, res, next) {
     try {
       const paginated = await ResearchService.listRuns(req.user.id, req.query);
-      res.status(200).json({ success: true, ...paginated });
+      res.status(200).json({ success: true, data: paginated.items, items: paginated.items, pagination: paginated.pagination });
     } catch (error) {
       next(error);
     }
@@ -160,7 +160,7 @@ export class ResearchController {
 
         for (const evt of events) {
           res.write(`id: ${evt.id}\n`);
-          res.write(`event: ${evt.eventType}\n`);
+          res.write(`event: research_event\n`);
           res.write(`data: ${JSON.stringify(evt)}\n\n`);
         }
 
@@ -220,6 +220,24 @@ export class ResearchController {
     try {
       const report = await ResearchService.getRunReport(req.params.runId, req.user.id);
       res.status(200).json({ success: true, data: report });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async deleteRun(req, res, next) {
+    try {
+      const result = await ResearchService.deleteRun(req.params.runId, req.user.id);
+      res.status(200).json({ success: true, data: result, message: "Research run deleted successfully" });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async deleteAllRuns(req, res, next) {
+    try {
+      const result = await ResearchService.deleteAllRuns(req.user.id);
+      res.status(200).json({ success: true, data: result, message: "All research runs deleted successfully" });
     } catch (error) {
       next(error);
     }

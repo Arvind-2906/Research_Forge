@@ -4,7 +4,7 @@ export const projectService = {
   async list(workspaceId) {
     const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
     const res = await api.get(`/projects${query}`);
-    return res.data || [];
+    return res.data || res.items || [];
   },
 
   async getById(projectId) {

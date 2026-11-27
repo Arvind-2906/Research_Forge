@@ -1,20 +1,41 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "../../../context/AuthContext";
 
-export default function AuthPage() {
+function AuthForm() {
   const router = useRouter();
-  const { login, register } = useAuth();
+  const searchParams = useSearchParams();
+  const { user, login, register, loginDemo } = useAuth();
 
   const [mode, setMode] = useState("signin"); // "signin" | "signup"
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [enclaveAffiliation, setEnclaveAffiliation] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+
+  // If already logged in, redirect directly to dashboard
+  useEffect(() => {
+    if (user) {
+      router.replace("/dashboard");
+    }
+  }, [user, router]);
+
+  // Read any error query parameter from OAuth redirects
+  useEffect(() => {
+    const errCode = searchParams?.get("error");
+    if (errCode) {
+      if (errCode === "state_mismatch") {
+        setError("OAuth session expired or state mismatched. Please try signing in again.");
+      } else if (errCode === "access_denied") {
+        setError("Sign-in request was canceled.");
+      } else {
+        setError(`Authentication notice: ${errCode.replace(/_/g, " ")}`);
+      }
+    }
+  }, [searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -29,138 +50,111 @@ export default function AuthPage() {
       }
       router.push("/dashboard");
     } catch (err) {
-      console.error("Auth error:", err);
-      // Fallback for demo preview if backend returns an error or is offline
-      setError(err?.message || "Authentication failed. Proceeding with demo session.");
-      setTimeout(() => {
-        router.push("/dashboard");
-      }, 1000);
+      setError(err?.message || "Authentication failed. You can also explore via Demo Access below.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleOAuth = (provider) => {
+  const handleDemoAccess = () => {
+    loginDemo();
+    router.push("/dashboard");
+  };
+
+  const handleOAuth = async (provider) => {
+    setError("");
+    setLoading(true);
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
-    window.location.href = `${apiUrl}/auth/oauth/${provider}`;
+    try {
+      // 1. Try Better-Auth native sign-in endpoint with disableRedirect
+      const response = await fetch(`${apiUrl}/auth/sign-in/social`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          provider,
+          callbackURL: `${window.location.origin}/dashboard`,
+          disableRedirect: true,
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data?.url) {
+          window.location.href = data.url;
+          return;
+        }
+      }
+
+      // 2. Direct backend OAuth redirector with forwarded cookies
+      window.location.href = `${apiUrl}/auth/oauth/${provider}?callbackURL=${encodeURIComponent(
+        window.location.origin + "/dashboard"
+      )}`;
+    } catch {
+      // 3. Direct redirect fallback
+      window.location.href = `${apiUrl}/auth/oauth/${provider}?callbackURL=${encodeURIComponent(
+        window.location.origin + "/dashboard"
+      )}`;
+    }
   };
 
   return (
-    <div className="min-h-screen bg-surface-container-low flex items-center justify-center p-4 sm:p-6 lg:p-12">
-      <div className="w-full max-w-6xl min-h-[700px] flex items-stretch rounded-xl overflow-hidden shadow-2xl bg-surface-container-lowest border border-outline-variant/40">
-        {/* Left Hero Column: Architectural Intelligence Infrastructure */}
-        <div className="hidden lg:flex lg:w-[52%] bg-[#121316] text-on-primary flex-col justify-between p-space-xl relative overflow-hidden select-none">
-          {/* Subtle architectural grid pattern */}
-          <div className="absolute inset-0 pointer-events-none opacity-40">
-            <svg className="w-full h-full text-white/5" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <defs>
-                <pattern id="auth-arch-grid" width="48" height="48" patternUnits="userSpaceOnUse">
-                  <path d="M 48 0 L 0 0 0 48" fill="none" stroke="currentColor" strokeWidth="0.75" />
-                  <circle cx="48" cy="0" r="1" fill="rgba(84, 197, 210, 0.35)" />
-                </pattern>
-              </defs>
-              <rect width="100%" height="100%" fill="url(#auth-arch-grid)" />
-            </svg>
-          </div>
-
-          {/* Top Brand & Node indicator */}
-          <div className="relative z-10 flex flex-col gap-space-xs">
-            <div className="flex items-center gap-space-sm">
-              <div className="relative flex items-center justify-center w-8 h-8 rounded bg-[#1c1e23]">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#54C5D2]" />
-                <span className="absolute w-4 h-4 rounded-full border border-[#54C5D2]/40 animate-ping" />
-              </div>
-              <div className="flex flex-col">
-                <span className="font-title-sm text-title-sm font-bold tracking-tight text-white leading-none">
-                  ResearchForge
-                </span>
-                <span className="font-mono-meta text-mono-meta text-outline uppercase tracking-widest mt-1">
-                  Autonomous Workspace
-                </span>
-              </div>
+    <div className="min-h-screen bg-[#faf9f5] flex items-center justify-center p-6 lg:p-12">
+      <div className="w-full max-w-5xl min-h-[640px] flex rounded-2xl overflow-hidden shadow-[0_20px_60px_-15px_rgba(0,0,0,0.07)] border border-neutral-200/60 bg-white">
+        {/* Left Editorial Branding Panel */}
+        <div className="hidden lg:flex lg:w-[48%] bg-[#121316] text-white flex-col justify-between p-12 relative overflow-hidden select-none">
+          <div className="relative z-10 flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#006972] to-[#83f0fd] flex items-center justify-center font-mono-code font-bold text-xs text-black">
+              RF
             </div>
-            <div className="flex items-center gap-2 mt-3">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#54C5D2]" />
-              <span className="font-mono-meta text-mono-meta text-[#54C5D2] uppercase tracking-wider">
-                Operational Protocol Active
+            <div>
+              <span className="font-title-sm text-base font-semibold tracking-tight text-white block">
+                ResearchForge
               </span>
-              <span className="font-mono-meta text-mono-meta text-outline-variant">·</span>
-              <span className="font-mono-meta text-mono-meta text-outline">Node Cluster 04-US</span>
+              <span className="font-mono-meta text-[10px] text-neutral-400 uppercase tracking-widest block">
+                Autonomous Workspace
+              </span>
             </div>
           </div>
 
-          {/* Middle Dossier Statement */}
-          <div className="relative z-10 flex flex-col my-auto py-space-xl max-w-xl">
-            <div className="font-mono-meta text-mono-meta text-[#54C5D2] uppercase tracking-widest mb-3">
-              Intelligence Infrastructure
-            </div>
-            <h1 className="font-headline-lg text-headline-lg text-white font-normal leading-[1.05] tracking-tight">
-              Research deeper.
-              <br />
-              <span className="italic text-surface-container-high">Think clearer.</span>
+          <div className="relative z-10 my-auto py-10 max-w-md">
+            <h1 className="font-headline-lg text-4xl font-normal leading-[1.15] tracking-tight text-white mb-4">
+              Research deeper. <br />
+              <span className="italic text-neutral-300 font-light">Think clearer.</span>
             </h1>
-            <p className="font-body-md text-body-md text-[#999CA0] mt-space-md max-w-lg leading-relaxed">
-              An autonomous research workspace engineered for rigorous inquiry, orchestrating multi-agent consensus
-              swarms to transform complex hypotheses into verifiable knowledge.
+            <p className="font-body-md text-neutral-400 text-sm leading-relaxed">
+              An autonomous intelligence workspace orchestrating multi-agent consensus swarms to transform complex inquiries into verified scientific dossiers.
             </p>
-
-            <div className="mt-space-xl p-space-md rounded bg-[#17191d] relative border border-white/5">
-              <div className="flex items-center justify-between pb-2 mb-2 bg-[#202226] px-space-sm py-1 rounded">
-                <span className="font-mono-meta text-mono-meta text-[#54C5D2] uppercase tracking-wider">
-                  Consensus Engine v2.4
-                </span>
-                <span className="font-mono-meta text-mono-meta text-outline">Merkle State: Finalized</span>
-              </div>
-              <p className="font-body-sm text-body-sm text-[#DADBD8] leading-normal italic">
-                “Cryptographic epistemic provenance across multi-agent consensus swarms with invariant mathematical guarantees.”
-              </p>
-              <div className="grid grid-cols-3 gap-2 mt-space-md pt-space-sm bg-[#121316]/50 p-2 rounded">
-                <div className="flex flex-col">
-                  <span className="font-mono-meta text-mono-meta text-outline uppercase tracking-tight">Provenance</span>
-                  <span className="font-mono-code text-mono-code text-white font-medium">99.8% Grounded</span>
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-mono-meta text-mono-meta text-outline uppercase tracking-tight">Hallucination</span>
-                  <span className="font-mono-code text-mono-code text-[#54C5D2] font-medium">Zero Enclave</span>
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-mono-meta text-outline uppercase tracking-tight text-[10px]">Compliance</span>
-                  <span className="font-mono-code text-mono-code text-white font-medium">SOC2 Type II</span>
-                </div>
-              </div>
-            </div>
           </div>
 
-          {/* Bottom Security Footer */}
-          <div className="relative z-10 pt-space-md flex items-center justify-between bg-[#151619]/90 px-space-md py-2.5 rounded border border-white/5">
-            <div className="flex items-center gap-space-sm">
-              <span className="material-symbols-outlined text-[18px] text-[#54C5D2]">verified_user</span>
-              <span className="font-mono-meta text-mono-meta text-[#999CA0] uppercase tracking-wider">
-                Hardware Enclave &amp; FIDO2 Certified
-              </span>
-            </div>
-            <span className="font-mono-meta text-mono-meta text-outline uppercase tracking-widest text-[11px]">
-              Merkle-Verified Ledger
+          <div className="relative z-10 pt-6 border-t border-white/10 flex items-center justify-between text-xs text-neutral-400 font-mono-meta">
+            <span className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-[#83f0fd]" />
+              Consensus Protocol v2.4
             </span>
+            <span>Cryptographically Verified</span>
           </div>
         </div>
 
         {/* Right Authentication Form Column */}
-        <div className="w-full lg:w-[48%] bg-surface-container-low flex flex-col justify-between p-space-md sm:p-space-lg lg:p-space-xl">
+        <div className="w-full lg:w-[52%] bg-white flex flex-col justify-between p-8 sm:p-12">
           {/* Top Switcher */}
-          <div className="flex justify-between items-center w-full max-w-md mx-auto">
-            <div className="flex lg:hidden items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-secondary" />
-              <span className="font-title-sm text-title-sm font-bold text-on-surface">ResearchForge</span>
+          <div className="flex items-center justify-between">
+            <div className="lg:hidden flex items-center gap-2">
+              <div className="w-7 h-7 rounded bg-[#121316] text-white flex items-center justify-center font-mono-code font-bold text-xs">
+                RF
+              </div>
+              <span className="font-title-sm text-sm font-bold text-neutral-900">ResearchForge</span>
             </div>
-            <div className="flex items-center bg-surface-container p-0.5 rounded ml-auto border border-outline-variant/40">
+
+            <div className="flex items-center bg-neutral-100 p-1 rounded-lg ml-auto border border-neutral-200">
               <button
                 type="button"
                 onClick={() => setMode("signin")}
-                className={`px-space-md py-1 rounded font-body-sm text-body-sm transition-all ${
+                className={`px-4 py-1.5 rounded-md text-xs font-medium transition-all ${
                   mode === "signin"
-                    ? "bg-surface text-on-surface font-medium shadow-sm"
-                    : "text-on-surface-variant hover:text-on-surface"
+                    ? "bg-white text-neutral-900 shadow-sm"
+                    : "text-neutral-500 hover:text-neutral-900"
                 }`}
               >
                 Sign In
@@ -168,10 +162,10 @@ export default function AuthPage() {
               <button
                 type="button"
                 onClick={() => setMode("signup")}
-                className={`px-space-md py-1 rounded font-body-sm text-body-sm transition-all ${
+                className={`px-4 py-1.5 rounded-md text-xs font-medium transition-all ${
                   mode === "signup"
-                    ? "bg-surface text-on-surface font-medium shadow-sm"
-                    : "text-on-surface-variant hover:text-on-surface"
+                    ? "bg-white text-neutral-900 shadow-sm"
+                    : "text-neutral-500 hover:text-neutral-900"
                 }`}
               >
                 Create Account
@@ -179,35 +173,57 @@ export default function AuthPage() {
             </div>
           </div>
 
-          {/* Center Form */}
-          <div className="w-full max-w-md mx-auto my-auto py-space-lg">
-            <div className="mb-space-lg">
-              <h2 className="font-headline-md text-headline-md text-on-surface font-semibold tracking-tight">
-                {mode === "signin" ? "Institutional Access" : "Create Research Enclave"}
+          {/* Form Body */}
+          <div className="w-full max-w-sm mx-auto my-auto py-6">
+            <div className="mb-6">
+              <h2 className="font-headline-md text-2xl text-neutral-900 font-normal tracking-tight">
+                {mode === "signin" ? "Welcome back" : "Create your workspace"}
               </h2>
-              <p className="font-body-sm text-body-sm text-on-surface-variant mt-1">
+              <p className="font-body-sm text-xs text-neutral-500 mt-1">
                 {mode === "signin"
-                  ? "Authenticate via federated institutional provider or encrypted identity."
-                  : "Provision an isolated research workspace with dedicated consensus compute."}
+                  ? "Enter your credentials to access your autonomous research fleet."
+                  : "Start synthesizing literature with verified epistemic consensus."}
               </p>
             </div>
 
-            {/* Error banner */}
             {error && (
-              <div className="mb-4 p-3 rounded bg-error-container text-on-error-container text-body-sm border border-error/20 flex items-center gap-2">
-                <span className="material-symbols-outlined text-[18px]">info</span>
-                <span>{error}</span>
+              <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-xs border border-red-200">
+                {error}
               </div>
             )}
 
-            {/* Social / SSO Providers */}
-            <div className="flex flex-col gap-2.5 mb-space-lg">
+            {/* Quick Demo Access Pill */}
+            <div className="mb-5">
+              <button
+                type="button"
+                onClick={handleDemoAccess}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#faf9f5] hover:bg-neutral-100 border border-neutral-300 text-neutral-800 text-xs font-medium flex items-center justify-between transition-all group shadow-sm"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#006972] animate-pulse" />
+                  <span>Explore Demo Workspace (Instant Access)</span>
+                </div>
+                <span className="material-symbols-outlined text-[16px] text-neutral-400 group-hover:translate-x-0.5 transition-transform">
+                  arrow_forward
+                </span>
+              </button>
+            </div>
+
+            <div className="relative flex items-center justify-center my-5">
+              <div className="w-full h-px bg-neutral-200" />
+              <span className="absolute px-3 bg-white font-mono-meta text-[10px] text-neutral-400 uppercase tracking-widest">
+                or sign in with
+              </span>
+            </div>
+
+            {/* Social SSO */}
+            <div className="grid grid-cols-2 gap-2 mb-5">
               <button
                 type="button"
                 onClick={() => handleOAuth("google")}
-                className="w-full flex items-center justify-center gap-space-sm py-2 px-space-md bg-surface text-on-surface hover:bg-surface-container transition-colors rounded border border-outline-variant/50 shadow-sm"
+                className="flex items-center justify-center gap-2 py-2 px-3 bg-white hover:bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-medium text-neutral-700 transition-colors shadow-sm"
               >
-                <svg className="w-4 h-4" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
                   <path
                     d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
                     fill="#4285F4"
@@ -225,149 +241,96 @@ export default function AuthPage() {
                     fill="#EA4335"
                   />
                 </svg>
-                <span className="font-body-sm text-body-sm font-medium">Continue with Google Workspace</span>
+                <span>Google</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOAuth("github")}
-                className="w-full flex items-center justify-center gap-space-sm py-2 px-space-md bg-surface text-on-surface hover:bg-surface-container transition-colors rounded border border-outline-variant/50 shadow-sm"
+                className="flex items-center justify-center gap-2 py-2 px-3 bg-white hover:bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-medium text-neutral-700 transition-colors shadow-sm"
               >
-                <svg className="w-4 h-4 fill-current text-on-surface" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5 fill-current text-neutral-900" viewBox="0 0 24 24">
                   <path
                     clipRule="evenodd"
                     fillRule="evenodd"
                     d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
                   />
                 </svg>
-                <span className="font-body-sm text-body-sm font-medium">Continue with GitHub Enterprise</span>
+                <span>GitHub</span>
               </button>
             </div>
 
-            <div className="relative flex items-center justify-center my-space-lg">
-              <div className="w-full h-px bg-surface-container-highest" />
-              <span className="absolute px-3 bg-surface-container-low font-mono-meta text-mono-meta text-outline uppercase tracking-wider">
-                or institutional credential
-              </span>
-            </div>
-
-            <form onSubmit={handleSubmit} className="flex flex-col gap-space-md">
+            <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">
               {mode === "signup" && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="font-mono-meta text-mono-meta text-on-surface-variant uppercase tracking-wider">
-                    Full Legal Name / Academic Title
-                  </label>
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-medium text-neutral-600">Full Name</label>
                   <input
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full px-space-md py-2 bg-surface text-on-surface font-body-sm text-body-sm rounded border border-outline-variant/60 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#54C5D2]"
-                    placeholder="e.g. Dr. Jane Vance"
+                    className="w-full px-3.5 py-2 bg-neutral-50 focus:bg-white text-neutral-900 text-xs rounded-lg border border-neutral-200 focus:outline-none focus:border-[#006972] transition-colors"
+                    placeholder="Dr. David Ross"
                     type="text"
                     required
                   />
                 </div>
               )}
 
-              <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center">
-                  <label className="font-mono-meta text-mono-meta text-on-surface-variant uppercase tracking-wider">
-                    Institutional Email
-                  </label>
-                  <span className="font-mono-meta text-mono-meta text-outline">.edu / .org / .gov</span>
-                </div>
-                <div className="relative flex items-center">
-                  <input
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full pl-space-md pr-10 py-2 bg-surface text-on-surface font-body-sm text-body-sm rounded border border-outline-variant/60 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#54C5D2]"
-                    placeholder="researcher@lab.stanford.edu"
-                    required
-                    type="email"
-                  />
-                  <span className="material-symbols-outlined absolute right-3 text-outline text-[18px]">
-                    domain
-                  </span>
-                </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-neutral-600">Email Address</label>
+                <input
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-neutral-50 focus:bg-white text-neutral-900 text-xs rounded-lg border border-neutral-200 focus:outline-none focus:border-[#006972] transition-colors"
+                  placeholder="name@lab.org"
+                  required
+                  type="email"
+                />
               </div>
 
-              <div className="flex flex-col gap-1.5">
-                <div className="flex justify-between items-center">
-                  <label className="font-mono-meta text-mono-meta text-on-surface-variant uppercase tracking-wider">
-                    Enclave Passphrase / Key
-                  </label>
-                  {mode === "signin" && (
-                    <button
-                      type="button"
-                      className="font-mono-meta text-mono-meta text-secondary hover:underline"
-                    >
-                      Reset Passkey
-                    </button>
-                  )}
-                </div>
-                <div className="relative flex items-center">
-                  <input
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full pl-space-md pr-10 py-2 bg-surface text-on-surface font-body-sm text-body-sm rounded border border-outline-variant/60 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#54C5D2]"
-                    placeholder="••••••••••••••••"
-                    required
-                    type="password"
-                  />
-                  <span className="material-symbols-outlined absolute right-3 text-outline text-[18px]">
-                    lock
-                  </span>
-                </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-neutral-600">Password</label>
+                <input
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full px-3.5 py-2 bg-neutral-50 focus:bg-white text-neutral-900 text-xs rounded-lg border border-neutral-200 focus:outline-none focus:border-[#006972] transition-colors"
+                  placeholder="••••••••••••"
+                  required
+                  type="password"
+                />
               </div>
-
-              {mode === "signup" && (
-                <div className="flex flex-col gap-1.5">
-                  <label className="font-mono-meta text-mono-meta text-on-surface-variant uppercase tracking-wider">
-                    Research Laboratory or Enclave Name
-                  </label>
-                  <input
-                    value={enclaveAffiliation}
-                    onChange={(e) => setEnclaveAffiliation(e.target.value)}
-                    className="w-full px-space-md py-2 bg-surface text-on-surface font-body-sm text-body-sm rounded border border-outline-variant/60 shadow-sm focus:outline-none focus:ring-2 focus:ring-[#54C5D2]"
-                    placeholder="e.g. Center for Quantum Photonics"
-                    type="text"
-                  />
-                </div>
-              )}
 
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-2.5 px-space-md bg-primary hover:bg-primary-container text-on-primary font-body-sm text-body-sm font-semibold rounded shadow transition-all flex items-center justify-center gap-2 mt-2"
+                className="w-full mt-2 py-2.5 px-4 bg-[#121316] hover:bg-neutral-800 text-white text-xs font-medium rounded-lg shadow-sm transition-all flex items-center justify-center gap-2"
               >
                 {loading ? (
-                  <>
-                    <span className="material-symbols-outlined animate-spin text-[18px]">
-                      progress_activity
-                    </span>
-                    <span>Authenticating...</span>
-                  </>
+                  <span>Verifying...</span>
                 ) : (
                   <>
-                    <span>
-                      {mode === "signin" ? "Verify Institutional Session" : "Deploy Enclave"}
-                    </span>
-                    <span className="material-symbols-outlined text-[16px]">
-                      arrow_forward
-                    </span>
+                    <span>{mode === "signin" ? "Sign In" : "Create Account"}</span>
+                    <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
                   </>
                 )}
               </button>
             </form>
           </div>
 
-          {/* Bottom Security Assurance */}
-          <div className="w-full max-w-md mx-auto pt-space-md border-t border-outline-variant/30 text-center">
-            <span className="font-mono-meta text-mono-meta text-outline">
-              Governed by Zero-Knowledge Attestation · FIPS 140-3 Level 4 Compliant
+          <div className="text-center pt-4 border-t border-neutral-100">
+            <span className="font-mono-meta text-[10px] text-neutral-400">
+              Encrypted Enclave · Zero Data Egress
             </span>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+export default function AuthPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#faf9f5]" />}>
+      <AuthForm />
+    </Suspense>
   );
 }

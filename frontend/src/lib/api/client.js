@@ -100,23 +100,26 @@ export function subscribeToSSE(endpoint, onMessage, onError) {
 
   const eventSource = new EventSource(url, { withCredentials: true });
 
-  eventSource.addEventListener("research_event", (e) => {
+  const handleEvent = (e) => {
     try {
-      const payload = JSON.parse(e.data);
+      const payload = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
       onMessage(payload);
     } catch (err) {
-      console.warn("Failed to parse SSE research_event JSON:", err);
-    }
-  });
-
-  eventSource.onmessage = (e) => {
-    try {
-      const payload = JSON.parse(e.data);
-      onMessage(payload);
-    } catch (err) {
-      console.warn("Failed to parse SSE onmessage JSON:", err);
+      console.warn("Failed to parse SSE JSON:", err);
     }
   };
+
+  eventSource.onmessage = handleEvent;
+  eventSource.addEventListener("research_event", handleEvent);
+  eventSource.addEventListener("run.status_changed", handleEvent);
+  eventSource.addEventListener("run.started", handleEvent);
+  eventSource.addEventListener("run.completed", handleEvent);
+  eventSource.addEventListener("agent.progress", handleEvent);
+  eventSource.addEventListener("agent.completed", handleEvent);
+  eventSource.addEventListener("source.discovered", handleEvent);
+  eventSource.addEventListener("source.extracted", handleEvent);
+  eventSource.addEventListener("evidence.extracted", handleEvent);
+  eventSource.addEventListener("report.completed", handleEvent);
 
   eventSource.onerror = (err) => {
     if (onError) onError(err);

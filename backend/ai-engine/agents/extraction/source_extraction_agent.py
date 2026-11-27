@@ -62,9 +62,10 @@ class SourceExtractionAgent:
                         run_id=run_id,
                         workspace_id=workspace_id,
                     )
-                    if scrape_resp.status == "COMPLETED" and isinstance(scrape_resp.result, dict):
-                        content = scrape_resp.result.get("markdown") or scrape_resp.result.get("text") or ""
-                        meta = scrape_resp.result.get("metadata", {})
+                    if scrape_resp.status in ("SUCCESS", "COMPLETED") and isinstance(scrape_resp.result, dict):
+                        res_data = scrape_resp.result.get("data") if "data" in scrape_resp.result else scrape_resp.result
+                        content = res_data.get("markdown") or res_data.get("text") or ""
+                        meta = res_data.get("metadata", {})
                         if not author and meta.get("author"):
                             author = meta.get("author")
                         if not publish_date and meta.get("publishedDate"):

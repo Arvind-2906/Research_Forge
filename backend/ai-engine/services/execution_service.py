@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from langgraph.types import Command
 
 from config.settings import get_settings
-from database.repositories import run_repository, event_repository
+from database.repositories import run_repository, event_repository, task_repository
 from graph.checkpointer import checkpoint_manager
 from graph.graph_builder import graph_builder
 from graph.state.state import ResearchState
@@ -88,11 +88,15 @@ class ExecutionService:
         requires_approval = config_data.get("requires_approval", False)
         max_iterations = config_data.get("max_iterations", 2)
 
+        workspace_id = run.get("workspaceId")
+        if not workspace_id and req.config:
+            workspace_id = req.config.get("workspace_id") or req.config.get("workspaceId")
+
         # Prepare initial state
         initial_state: ResearchState = {
             "run_id": req.run_id,
             "user_id": req.user_id,
-            "workspace_id": None,
+            "workspace_id": workspace_id,
             "project_id": run.get("projectId"),
             "research_query": run.get("question", ""),
             "requires_approval": requires_approval,
@@ -207,6 +211,52 @@ class ExecutionService:
                 payload={"report_title": report.get("title")},
             )
 
+        # Update stage and tasks as nodes execute
+        if node_name == "source_extraction":
+            try:
+                tasks = await task_repository.get_tasks_for_run(run_id)
+                for t in tasks:
+                    if t.get("priority") == 2 and t.get("status") != "COMPLETED":
+                        await task_repository.update_task_status(t["id"], "COMPLETED")
+                    elif t.get("priority") == 3 and t.get("status") == "PENDING":
+                        await task_repository.update_task_status(t["id"], "RUNNING")
+                await run_repository.update_status(run_id=run_id, status="VERIFYING")
+                await event_repository.create_event(
+                    run_id=run_id,
+                    event_type="run.status_changed",
+                    message="Advancing pipeline to Triangulation & Verification stage",
+                    agent_name="Orchestrator",
+                    payload={"previous_status": "RUNNING", "new_status": "VERIFYING"},
+                )
+            except Exception as e:
+                logger.warning(f"[ExecutionService] Error updating task status for source_extraction: {e}")
+        elif node_name == "gap_analysis":
+            try:
+                tasks = await task_repository.get_tasks_for_run(run_id)
+                for t in tasks:
+                    if t.get("priority") == 3 and t.get("status") != "COMPLETED":
+                        await task_repository.update_task_status(t["id"], "COMPLETED")
+                    elif t.get("priority") == 4 and t.get("status") == "PENDING":
+                        await task_repository.update_task_status(t["id"], "RUNNING")
+                await run_repository.update_status(run_id=run_id, status="SYNTHESIZING")
+                await event_repository.create_event(
+                    run_id=run_id,
+                    event_type="run.status_changed",
+                    message="Advancing pipeline to Synthesis & Dossier Authoring stage",
+                    agent_name="Orchestrator",
+                    payload={"previous_status": "VERIFYING", "new_status": "SYNTHESIZING"},
+                )
+            except Exception as e:
+                logger.warning(f"[ExecutionService] Error updating task status for gap_analysis: {e}")
+        elif node_name in ("report_generation", "quality_review"):
+            try:
+                tasks = await task_repository.get_tasks_for_run(run_id)
+                for t in tasks:
+                    if t.get("priority") == 4 and t.get("status") != "COMPLETED":
+                        await task_repository.update_task_status(t["id"], "COMPLETED")
+            except Exception as e:
+                logger.warning(f"[ExecutionService] Error updating task status for reporting: {e}")
+
     async def _run_graph_lifecycle(
         self,
         run_id: str,
@@ -229,6 +279,13 @@ class ExecutionService:
             if run and run.get("status") not in ("PAUSED", "CANCELLED", "FAILED"):
                 prev_status = run.get("status")
                 await run_repository.update_status(run_id=run_id, status="COMPLETED")
+                try:
+                    tasks = await task_repository.get_tasks_for_run(run_id)
+                    for t in tasks:
+                        if t.get("status") != "COMPLETED":
+                            await task_repository.update_task_status(t["id"], "COMPLETED")
+                except Exception as e:
+                    logger.warning(f"[ExecutionService] Error marking all tasks completed: {e}")
                 await event_repository.create_event(
                     run_id=run_id,
                     event_type="run.status_changed",

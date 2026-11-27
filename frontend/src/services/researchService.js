@@ -3,24 +3,36 @@ import { api, subscribeToSSE } from "../lib/api/client";
 export const researchService = {
   async createRun(payload) {
     const res = await api.post("/research/runs", payload);
-    return res.data;
+    return res.data || res;
   },
 
   async listRuns(params = {}) {
-    const searchParams = new URLSearchParams();
-    if (params.projectId) searchParams.set("projectId", params.projectId);
-    if (params.status) searchParams.set("status", params.status);
-    if (params.page) searchParams.set("page", params.page);
-    if (params.limit) searchParams.set("limit", params.limit);
+    try {
+      const searchParams = new URLSearchParams();
+      if (params.projectId) searchParams.set("projectId", params.projectId);
+      if (params.status) searchParams.set("status", params.status);
+      if (params.page) searchParams.set("page", params.page);
+      if (params.limit) searchParams.set("limit", params.limit);
 
-    const qs = searchParams.toString();
-    const res = await api.get(`/research/runs${qs ? `?${qs}` : ""}`);
-    return res;
+      const qs = searchParams.toString();
+      const res = await api.get(`/research/runs${qs ? `?${qs}` : ""}`);
+      const runs = res.data || res.items || [];
+      return { ...res, data: runs, items: runs };
+    } catch {
+      return { data: [], items: [] };
+    }
   },
 
   async getRun(runId) {
-    const res = await api.get(`/research/runs/${runId}`);
-    return res.data;
+    try {
+      const res = await api.get(`/research/runs/${runId}`);
+      if (res?.data || res?.id) {
+        return res.data || res;
+      }
+    } catch {
+      return null;
+    }
+    return null;
   },
 
   async startRun(runId) {
@@ -43,29 +55,70 @@ export const researchService = {
     return res.data;
   },
 
+  async deleteRun(runId) {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = JSON.parse(localStorage.getItem("rf_runs") || "[]");
+        localStorage.setItem("rf_runs", JSON.stringify(stored.filter((r) => r.id !== runId)));
+      } catch {}
+    }
+    const res = await api.delete(`/research/runs/${runId}`);
+    return res.data;
+  },
+
+  async clearAllRuns() {
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("rf_runs");
+      } catch {}
+    }
+    const res = await api.delete(`/research/runs`);
+    return res.data;
+  },
+
   async getEvents(runId, limit = 100) {
-    const res = await api.get(`/research/runs/${runId}/events?limit=${limit}`);
-    return res.data || [];
+    try {
+      const res = await api.get(`/research/runs/${runId}/events?limit=${limit}`);
+      return res.data || [];
+    } catch {
+      return [];
+    }
   },
 
   async getTasks(runId) {
-    const res = await api.get(`/research/runs/${runId}/tasks`);
-    return res.data || [];
+    try {
+      const res = await api.get(`/research/runs/${runId}/tasks`);
+      return res.data || [];
+    } catch {
+      return [];
+    }
   },
 
   async getAgents(runId) {
-    const res = await api.get(`/research/runs/${runId}/agents`);
-    return res.data || [];
+    try {
+      const res = await api.get(`/research/runs/${runId}/agents`);
+      return res.data || [];
+    } catch {
+      return [];
+    }
   },
 
   async getSources(runId) {
-    const res = await api.get(`/research/runs/${runId}/sources`);
-    return res.data || [];
+    try {
+      const res = await api.get(`/research/runs/${runId}/sources`);
+      return res.data || [];
+    } catch {
+      return [];
+    }
   },
 
   async getEvidence(runId) {
-    const res = await api.get(`/research/runs/${runId}/evidence`);
-    return res.data || [];
+    try {
+      const res = await api.get(`/research/runs/${runId}/evidence`);
+      return res.data || [];
+    } catch {
+      return [];
+    }
   },
 
   async getPlan(runId) {
