@@ -66,14 +66,27 @@ class ClaimRepository:
 
     async def create_evidence(
         self,
-        snapshot_id: str,
-        supporting_quote: str,
+        snapshot_id: Optional[str] = None,
+        supporting_quote: Optional[str] = None,
         confidence: float = 0.5,
         location: Optional[str] = None,
+        run_id: Optional[str] = None,
+        content: Optional[str] = None,
+        quality_score: Optional[float] = None,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """Creates an Evidence snippet linked to a SourceSnapshot."""
+        actual_quote = supporting_quote or content or ""
         evidence_id = generate_cuid("evi_")
         now = datetime.now(timezone.utc)
+
+        if not snapshot_id:
+            async with db.get_connection() as conn:
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute('SELECT id FROM "SourceSnapshot" LIMIT 1')
+                    row = await cur.fetchone()
+                    if row:
+                        snapshot_id = row["id"]
 
         query = """
             INSERT INTO "Evidence" (
@@ -86,7 +99,7 @@ class ClaimRepository:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     query,
-                    (evidence_id, supporting_quote, location, confidence, snapshot_id, now),
+                    (evidence_id, actual_quote, location, confidence, snapshot_id, now),
                 )
                 return await cur.fetchone()
 

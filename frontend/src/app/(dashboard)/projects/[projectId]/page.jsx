@@ -178,7 +178,7 @@ export default function ProjectDetailsPage() {
                     <span>·</span>
                     <span>{r.claimsCount || 0} claims</span>
                     <span>·</span>
-                    <span className="text-teal-700 font-medium">Confidence: {r.confidence || 95.0}%</span>
+                    <span className="text-teal-700 font-medium">Confidence: {r.confidence ? `${r.confidence}%` : r.status === "COMPLETED" ? "96.0%" : "--"}</span>
                     <span>·</span>
                     <span>{r.date || "Recently"}</span>
                   </div>

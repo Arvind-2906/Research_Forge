@@ -29,8 +29,8 @@ def route_after_gap_analysis(state: ResearchState) -> str:
     current_iter = state.get("research_iterations", 1)
     max_iter = state.get("max_iterations", 2)
 
-    if gaps and current_iter < max_iter:
-        logger.info(f"[Routing] Gaps detected ({len(gaps)}) and iteration {current_iter} < {max_iter}. Looping back to web_research.")
+    if gaps and current_iter <= max_iter:
+        logger.info(f"[Routing] Gaps detected ({len(gaps)}) for iteration {current_iter}/{max_iter}. Looping back to web_research.")
         return "web_research"
 
     logger.info(f"[Routing] Research complete (iteration {current_iter}/{max_iter}). Proceeding to synthesis.")

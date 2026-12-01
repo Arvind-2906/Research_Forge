@@ -74,6 +74,7 @@ function AuthForm() {
         body: JSON.stringify({
           provider,
           callbackURL: `${window.location.origin}/dashboard`,
+          errorCallbackURL: `${window.location.origin}/login`,
           disableRedirect: true,
         }),
       });

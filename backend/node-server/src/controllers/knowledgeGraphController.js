@@ -19,12 +19,7 @@ export class KnowledgeGraphController {
 
   static async listNodes(req, res, next) {
     try {
-      const workspaceId = req.query.workspaceId;
-      if (!workspaceId) {
-        return res
-          .status(400)
-          .json({ success: false, error: { message: "workspaceId query parameter is required" } });
-      }
+      const workspaceId = req.query.workspaceId || req.headers["x-workspace-id"];
       const paginated = await KnowledgeGraphService.listNodes(req.user.id, workspaceId, req.query);
       res.status(200).json({ success: true, ...paginated });
     } catch (error) {

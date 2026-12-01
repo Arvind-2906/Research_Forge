@@ -1,7 +1,7 @@
 """ResearchForge AI Engine - Research Intake Agent.
 
 Analyzes the user's research query, determines domain, intent, scope, depth,
-constraints, and produces a structured research specification.
+constraints, target primary source categories, and produces a structured research specification.
 """
 
 from typing import List, Optional
@@ -15,16 +15,24 @@ from utils.logger import logger
 class ResearchSpecification(BaseModel):
     objective: str = Field(description="Clear, distilled core research objective")
     topic: str = Field(description="Primary topic or subject matter")
-    domain: str = Field(description="Field or domain (e.g., Computer Science, Medicine, Economics)")
+    domain: str = Field(description="One of: 'esports_gaming', 'ai_technology', 'legal_regulatory', 'biotech_medical', 'scientific_hardware', 'general'")
     scope: str = Field(description="Boundaries and scope of the research")
     depth: str = Field(description="Required depth: 'overview', 'in-depth', or 'exhaustive'")
-    expected_format: str = Field(description="Format recommendation (e.g., structured technical report)")
+    expected_format: str = Field(description="Format recommendation (e.g., tournament audit, technical benchmark report, legal compliance dossier)")
     constraints: List[str] = Field(default_factory=list, description="Explicit or implicit constraints")
+    primary_source_categories: List[str] = Field(
+        default_factory=list,
+        description="Target primary source categories (e.g. Liquipedia, arXiv preprints, EUR-Lex directives, GitHub repos, FDA decision summaries)",
+    )
+    expected_evidence_types: List[str] = Field(
+        default_factory=list,
+        description="Specific factual evidence types needed (e.g. tournament brackets/prize pool/standings, benchmark percentages/architecture params, legal articles/tariff formulas)",
+    )
     search_keywords: List[str] = Field(default_factory=list, description="Initial high-yield search terms")
 
 
 class ResearchIntakeAgent:
-    """Agent responsible for understanding and specifying research requests."""
+    """Agent responsible for understanding, categorizing, and scoping research requests."""
 
     async def run(self, query: str) -> ResearchSpecification:
         """Processes the research query into a structured ResearchSpecification."""
@@ -32,13 +40,25 @@ class ResearchIntakeAgent:
 
         prompt = f"""
 You are the Research Intake Agent for ResearchForge.
-Analyze the following user research query and extract a rigorous research specification.
+Analyze the following research query and extract a rigorous, topic-specific research specification.
 
 User Query:
 "{query}"
 
-Generate a structured specification identifying the core objective, domain, scope boundaries,
-appropriate depth, constraints, and 3-5 initial high-yield search keywords.
+Guidelines:
+1. Classify the exact domain:
+   - 'esports_gaming' for esports tournaments, gaming championships, competitive brackets, prize pools, winners.
+   - 'ai_technology' for neural architectures, weights, LLMs, reinforcement learning, benchmarks, open-source models.
+   - 'legal_regulatory' for laws, directives, compliance frameworks, CBAM, carbon emissions, trade regulations.
+   - 'biotech_medical' for clinical trials, medical devices, FDA clearances, diagnostic algorithms.
+   - 'scientific_hardware' for physics, quantum computing, energy storage, semiconductors.
+   - 'general' for other topics.
+2. Identify the authoritative primary source categories:
+   - For esports: Liquipedia, official tournament rulebooks, official esports news, tournament organizer portals.
+   - For AI: arXiv papers, official model repositories, Hugging Face model cards, official lab technical reports.
+   - For legal: EUR-Lex, European Commission regulations, WTO official documents, trade policy notices.
+3. Define the precise expected evidence types (concrete numbers, standings, model parameters, legal articles).
+4. Provide 4-6 high-yield search keywords targeting these primary sources.
 """
         result = await llm_service.ainvoke_structured(
             messages=prompt,
@@ -52,4 +72,5 @@ appropriate depth, constraints, and 3-5 initial high-yield search keywords.
 
 # Global intake agent instance
 intake_agent = ResearchIntakeAgent()
+
 

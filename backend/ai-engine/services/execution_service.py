@@ -35,9 +35,10 @@ NODE_PROGRESS_MAP = {
     "evidence_extraction": 75,
     "verification": 80,
     "contradiction": 85,
-    "gap_analysis": 88,
-    "synthesis": 92,
-    "citation_validation": 95,
+    "coverage": 87,
+    "gap_analysis": 89,
+    "synthesis": 93,
+    "citation_validation": 96,
     "report_generation": 98,
     "quality_review": 100,
 }

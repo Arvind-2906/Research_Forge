@@ -16,6 +16,7 @@ async def synthesis_node(state: ResearchState) -> Dict[str, Any]:
     plan = state.get("research_plan", {})
     dimensions = plan.get("dimensions", ["Key Findings"])
     claims = state.get("claims", [])
+    evidence = state.get("evidence", [])
     contradictions = state.get("contradictions", [])
 
     logger.info(f"[GraphNode:Synthesis] Synthesizing report sections for run {run_id}")
@@ -25,6 +26,7 @@ async def synthesis_node(state: ResearchState) -> Dict[str, Any]:
         dimensions=dimensions,
         verified_claims=claims,
         contradictions=contradictions,
+        evidence_pool=evidence,
     )
 
     return {

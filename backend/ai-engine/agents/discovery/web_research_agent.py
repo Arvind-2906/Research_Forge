@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 
 from mcp.manager import mcp_manager
-from database.repositories import source_repository, event_repository
+from database.repositories import source_repository, event_repository, run_repository
 from utils.logger import logger
 
 
@@ -97,6 +97,13 @@ class WebResearchAgent:
 
         # Persist discovered sources in Neon PostgreSQL if workspace_id is provided
         sources_list = list(discovered_by_url.values())
+        if not workspace_id and run_id:
+            try:
+                run_obj = await run_repository.get_run(run_id)
+                workspace_id = run_obj.get("workspaceId") if run_obj else None
+            except Exception:
+                pass
+
         if workspace_id:
             for s in sources_list:
                 try:
@@ -111,7 +118,7 @@ class WebResearchAgent:
                     await source_repository.link_run_source(
                         run_id=run_id,
                         source_id=db_src["id"],
-                        discovery_order=len(discovered_by_url),
+                        discovery_method="WEB_SEARCH",
                         relevance_score=s.score,
                     )
                 except Exception as e:

@@ -90,6 +90,7 @@ class SourceRepository:
         snapshot_id: Optional[str] = None,
         discovery_method: Optional[str] = None,
         relevance_score: Optional[float] = None,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """Associates a ResearchSource with a ResearchRun."""
         link_id = generate_cuid("rns_")
@@ -116,15 +117,20 @@ class SourceRepository:
     async def create_snapshot(
         self,
         source_id: str,
-        extracted_text: str,
+        extracted_text: Optional[str] = None,
         summary: Optional[str] = None,
         extraction_metadata: Optional[Dict[str, Any]] = None,
+        content: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """Creates a versioned text snapshot of the source."""
+        actual_text = extracted_text or content or ""
+        actual_meta = extraction_metadata or metadata or {}
         snapshot_id = generate_cuid("snp_")
         now = datetime.now(timezone.utc)
-        content_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
-        meta_json = json.dumps(extraction_metadata) if extraction_metadata is not None else None
+        content_hash = hashlib.sha256(actual_text.encode("utf-8")).hexdigest()
+        meta_json = json.dumps(actual_meta) if actual_meta else None
 
         query = """
             INSERT INTO "SourceSnapshot" (
@@ -148,9 +154,11 @@ class SourceRepository:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     query,
-                    (snapshot_id, source_id, content_hash, extracted_text, summary, meta_json, now, now, source_id),
+                    (snapshot_id, source_id, content_hash, actual_text, summary, meta_json, now, now, source_id),
                 )
                 return await cur.fetchone()
+
+    link_run_source = link_source_to_run
 
     async def create_chunk(
         self,

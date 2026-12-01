@@ -5,6 +5,7 @@ concurrency-safe sequence allocation, reconnection replay, and SSE streaming.
 """
 
 import json
+import asyncio
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 from psycopg.rows import dict_row

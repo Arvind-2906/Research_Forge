@@ -28,8 +28,8 @@ export default function DashboardPage() {
     async function loadDashboardData() {
       try {
         const [runsRes, analyticsRes] = await Promise.allSettled([
-          researchService.listRuns({ limit: 8 }),
-          analyticsService.getOverview(),
+          researchService.listRuns({ limit: 8, workspaceId: currentWorkspace?.id }),
+          analyticsService.getOverview(currentWorkspace?.id),
         ]);
 
         let fetchedRuns = [];
@@ -152,9 +152,9 @@ export default function DashboardPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-3">
             <span className="font-headline-md text-3xl font-normal text-neutral-900">
-              {overview?.totalRuns || 142}
+              {overview?.totalRuns !== undefined ? overview.totalRuns : 0}
             </span>
-            <span className="text-xs font-semibold text-emerald-600">+18%</span>
+            <span className="text-xs font-semibold text-emerald-600">Active</span>
           </div>
           <span className="text-xs text-neutral-400 mt-2">Active workspace total</span>
         </div>
@@ -165,9 +165,14 @@ export default function DashboardPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-3">
             <span className="font-headline-md text-3xl font-normal text-neutral-900">
-              {overview?.totalSourcesDiscovered ? overview.totalSourcesDiscovered.toLocaleString() : "8,419"}
+              {(overview?.totalSourcesDiscovered !== undefined
+                ? overview.totalSourcesDiscovered
+                : overview?.totalSources !== undefined
+                ? overview.totalSources
+                : 0
+              ).toLocaleString()}
             </span>
-            <span className="text-xs font-semibold text-[#006972]">99.4%</span>
+            <span className="text-xs font-semibold text-[#006972]">Indexed</span>
           </div>
           <span className="text-xs text-neutral-400 mt-2">Peer-reviewed & verified</span>
         </div>
@@ -178,9 +183,14 @@ export default function DashboardPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-3">
             <span className="font-headline-md text-3xl font-normal text-neutral-900">
-              {overview?.totalClaimsVerified ? overview.totalClaimsVerified.toLocaleString() : "3,280"}
+              {(overview?.totalClaimsVerified !== undefined
+                ? overview.totalClaimsVerified
+                : overview?.totalClaims !== undefined
+                ? overview.totalClaims
+                : 0
+              ).toLocaleString()}
             </span>
-            <span className="text-xs font-semibold text-emerald-600">94.8%</span>
+            <span className="text-xs font-semibold text-emerald-600">Corroborated</span>
           </div>
           <span className="text-xs text-neutral-400 mt-2">Corroborated in graph</span>
         </div>
@@ -191,7 +201,7 @@ export default function DashboardPage() {
           </span>
           <div className="flex items-baseline gap-2 mt-3">
             <span className="font-headline-md text-3xl font-normal text-neutral-900">
-              84
+              {overview?.totalReports !== undefined ? overview.totalReports : 0}
             </span>
             <span className="text-xs font-semibold text-[#006972]">Complete</span>
           </div>

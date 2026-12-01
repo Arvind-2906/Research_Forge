@@ -222,7 +222,7 @@ function HistoryContent() {
                       {r.sourcesCount || 0} sources
                     </td>
                     <td className="py-4 px-6 font-mono-meta text-neutral-900 font-semibold">
-                      {r.confidence || 95.0}%
+                      {r.confidence != null ? `${r.confidence}%` : r.status === "COMPLETED" ? "--" : "In Progress"}
                     </td>
                     <td className="py-4 px-6 text-right">
                       <div className="flex items-center justify-end gap-2">

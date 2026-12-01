@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from services.llm_service import llm_service
 from schemas.llm import ModelRole
 from database.repositories import claim_repository, event_repository
+from utils.id_generator import generate_cuid
 from utils.logger import logger
 
 
@@ -89,7 +90,11 @@ Instructions:
         extracted_results: List[ExtractedEvidenceResult] = []
 
         # Persist in Neon PostgreSQL via claim_repository
-        for item in result.parsed.items:
+        for idx, item in enumerate(result.parsed.items, start=1):
+            claim_id = generate_cuid("clm_")
+            evidence_id = generate_cuid("evi_")
+
+            # Try persisting in Neon PostgreSQL, but never let DB errors drop extracted claims!
             try:
                 # 1. Create claim
                 claim = await claim_repository.create_claim(
@@ -98,6 +103,8 @@ Instructions:
                     confidence=item.confidence,
                     status="PENDING",
                 )
+                if claim and claim.get("id"):
+                    claim_id = claim["id"]
 
                 # 2. Find snapshot_id if available from sources
                 snapshot_id = None
@@ -108,33 +115,34 @@ Instructions:
 
                 # 3. Create evidence record
                 evidence = await claim_repository.create_evidence(
-                    run_id=run_id,
-                    content=item.quote,
                     snapshot_id=snapshot_id,
-                    quality_score=item.confidence,
+                    supporting_quote=item.quote,
                     confidence=item.confidence,
+                    run_id=run_id,
                 )
+                if evidence and evidence.get("id"):
+                    evidence_id = evidence["id"]
 
                 # 4. Link claim and evidence
                 await claim_repository.link_claim_evidence(
-                    claim_id=claim["id"],
-                    evidence_id=evidence["id"],
+                    claim_id=claim_id,
+                    evidence_id=evidence_id,
                     relationship="SUPPORTS",
                     confidence=item.confidence,
                 )
-
-                extracted_results.append(
-                    ExtractedEvidenceResult(
-                        claim_id=claim["id"],
-                        evidence_id=evidence["id"],
-                        claim_text=item.claim_text,
-                        quote=item.quote,
-                        source_url=item.source_url,
-                        confidence=item.confidence,
-                    )
-                )
             except Exception as e:
-                logger.warning(f"[EvidenceExtractionAgent] Error persisting claim/evidence: {e}")
+                logger.warning(f"[EvidenceExtractionAgent] Error persisting claim/evidence to DB: {e}")
+
+            extracted_results.append(
+                ExtractedEvidenceResult(
+                    claim_id=claim_id,
+                    evidence_id=evidence_id,
+                    claim_text=item.claim_text,
+                    quote=item.quote,
+                    source_url=item.source_url,
+                    confidence=item.confidence,
+                )
+            )
 
         await event_repository.create_event(
             run_id=run_id,

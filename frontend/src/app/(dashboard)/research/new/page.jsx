@@ -117,7 +117,7 @@ function NewResearchContent() {
               domains: selectedDomains,
               sourcesCount: 0,
               claimsCount: 0,
-              confidence: 95.0,
+              confidence: null,
               createdAt: new Date().toISOString(),
             };
             const stored = JSON.parse(localStorage.getItem("rf_runs") || "[]");

@@ -42,10 +42,12 @@ app.get("/api/auth/oauth/:provider", async (req, res, next) => {
       return res.status(400).json({ error: `Unsupported OAuth provider: ${provider}` });
     }
     const callbackURL = req.query.callbackURL || `${config.FRONTEND_URL}/dashboard`;
+    const errorCallbackURL = req.query.errorCallbackURL || `${config.FRONTEND_URL}/login`;
     const response = await auth.api.signInSocial({
       body: {
         provider,
         callbackURL,
+        errorCallbackURL,
       },
       asResponse: true,
     });

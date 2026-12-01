@@ -10,8 +10,10 @@ export class ReportService {
    * Helper to ensure user has access to a report's workspace
    */
   static async validateReportAccess(reportId, userId) {
-    const report = await prisma.researchReport.findUnique({
-      where: { id: reportId },
+    const report = await prisma.researchReport.findFirst({
+      where: {
+        OR: [{ id: reportId }, { runId: reportId }],
+      },
       include: {
         run: {
           include: {
@@ -89,10 +91,10 @@ export class ReportService {
    * Retrieves detailed report by ID
    */
   static async getReportById(reportId, userId) {
-    await this.validateReportAccess(reportId, userId);
+    const { report } = await this.validateReportAccess(reportId, userId);
 
     return prisma.researchReport.findUnique({
-      where: { id: reportId },
+      where: { id: report.id },
       include: {
         run: {
           select: {

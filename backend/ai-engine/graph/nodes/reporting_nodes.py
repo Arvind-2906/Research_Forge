@@ -18,6 +18,9 @@ async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
     synthesis = state.get("synthesis", {})
     citations = state.get("citations", [])
     contradictions = state.get("contradictions", [])
+    coverage_assessment = state.get("coverage_assessment", {})
+    claims = state.get("claims", [])
+    sources = state.get("extracted_sources", []) or state.get("discovered_sources", [])
 
     logger.info(f"[GraphNode:ReportGeneration] Compiling final report for run {run_id}")
     report_result = await report_generation_agent.run(
@@ -27,6 +30,9 @@ async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
         synthesis=synthesis,
         citations=citations,
         contradictions=contradictions,
+        coverage_assessment=coverage_assessment,
+        claims=claims,
+        sources=sources,
     )
 
     return {

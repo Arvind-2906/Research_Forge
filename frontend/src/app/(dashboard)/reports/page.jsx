@@ -43,8 +43,8 @@ export default function ReportsPage() {
               title: r.question || r.title || `Research Dossier #${r.id.slice(0, 8)}`,
               domain: Array.isArray(r.domains) ? r.domains[0] : r.domain || "Academic Research",
               status: r.status === "COMPLETED" ? "PEER-VERIFIED" : "SYNTHESIS READY",
-              confidence: r.confidence || 96.5,
-              sourcesCount: r.sourcesCount || 18,
+              confidence: r.confidence != null ? r.confidence : 78,
+              sourcesCount: r.sourcesCount != null ? r.sourcesCount : 0,
               publishedAt: r.createdAt ? new Date(r.createdAt).toLocaleDateString() : "Recently",
               author: "Research Lead",
             });

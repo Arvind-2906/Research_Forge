@@ -227,22 +227,53 @@ export class ResearchService {
           requestedBy: {
             select: { id: true, name: true, email: true },
           },
+          reports: {
+            orderBy: { version: "desc" },
+            take: 1,
+            select: {
+              id: true,
+              metadata: true,
+              _count: {
+                select: { citations: true },
+              },
+            },
+          },
           _count: {
             select: {
               plans: true,
               tasks: true,
               events: true,
               reports: true,
+              runSources: true,
+              claims: true,
             },
           },
         },
       }),
     ]);
 
-    const mappedRuns = runs.map((r) => ({
-      ...r,
-      title: r.question,
-    }));
+    const mappedRuns = runs.map((r) => {
+      const latestReport = r.reports?.[0];
+      const repMeta = latestReport?.metadata || {};
+      const sourcesCount =
+        r._count?.runSources ||
+        repMeta.sources_count ||
+        latestReport?._count?.citations ||
+        repMeta.citation_count ||
+        0;
+
+      const rawConf = repMeta.confidence_score ?? r.metadata?.confidence;
+      const confidence =
+        rawConf != null ? Math.round(rawConf <= 1 ? rawConf * 100 : rawConf) : null;
+
+      return {
+        ...r,
+        title: r.question,
+        sourcesCount,
+        claimsCount: r._count?.claims || 0,
+        confidence,
+      };
+    });
 
     return formatPaginatedResponse(mappedRuns, total, page, limit);
   }

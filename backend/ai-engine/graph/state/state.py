@@ -30,6 +30,24 @@ def merge_dicts(left: Optional[Dict[str, Any]], right: Optional[Dict[str, Any]])
     return res
 
 
+def merge_claims_list(left: Optional[List[Dict[str, Any]]], right: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Merges claim lists, updating existing claims by claim_id and appending new ones."""
+    if not left:
+        return list(right or [])
+    if not right:
+        return list(left)
+    claims_dict = {c.get("claim_id"): dict(c) for c in left if c.get("claim_id")}
+    for c in right:
+        cid = c.get("claim_id")
+        if cid and cid in claims_dict:
+            claims_dict[cid].update(c)
+        elif cid:
+            claims_dict[cid] = dict(c)
+        else:
+            claims_dict[f"anon_{len(claims_dict)}"] = dict(c)
+    return list(claims_dict.values())
+
+
 class ResearchState(TypedDict, total=False):
     """Central state passed across all LangGraph nodes."""
 
@@ -58,16 +76,18 @@ class ResearchState(TypedDict, total=False):
 
     # Information gathering (accumulated via operator.add reducer)
     search_queries: Annotated[List[str], operator.add]
+    follow_up_queries: Annotated[List[str], take_last]
     discovered_sources: Annotated[List[Dict[str, Any]], operator.add]
     extracted_sources: Annotated[List[Dict[str, Any]], operator.add]
     source_chunks: Annotated[List[Dict[str, Any]], operator.add]
 
     # Evidence and verification
-    claims: Annotated[List[Dict[str, Any]], operator.add]
+    claims: Annotated[List[Dict[str, Any]], merge_claims_list]
     evidence: Annotated[List[Dict[str, Any]], operator.add]
     verification_results: Annotated[List[Dict[str, Any]], take_last]
     contradictions: Annotated[List[Dict[str, Any]], take_last]
     research_gaps: Annotated[List[str], take_last]
+    coverage_assessment: Annotated[Optional[Dict[str, Any]], take_last]
 
     # Control loops and budget limits
     research_iterations: Annotated[int, take_last]

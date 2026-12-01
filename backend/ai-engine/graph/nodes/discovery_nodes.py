@@ -13,12 +13,19 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
     """LangGraph node: Executes parallel web search queries and deduplicates discovered sources."""
     run_id = state.get("run_id", "default_run")
     workspace_id = state.get("workspace_id")
-    queries = state.get("search_queries", [])
+    current_iter = state.get("research_iterations", 1)
 
-    if not queries:
-        queries = [state.get("research_query", "")]
+    # In follow-up iterations, prioritize the targeted follow_up_queries specifically formulated for missing aspects
+    follow_ups = state.get("follow_up_queries", [])
+    if current_iter > 1 and follow_ups:
+        queries = follow_ups
+        logger.info(f"[GraphNode:WebResearch] Targeted follow-up iteration {current_iter} with {len(queries)} queries: {queries}")
+    else:
+        queries = state.get("search_queries", [])
+        if not queries:
+            queries = [state.get("research_query", "")]
 
-    logger.info(f"[GraphNode:WebResearch] Executing search for {len(queries)} queries (run {run_id})")
+    logger.info(f"[GraphNode:WebResearch] Executing search for {len(queries)} queries (run {run_id}, iter {current_iter})")
     output = await web_research_agent.run(
         run_id=run_id,
         queries=queries,

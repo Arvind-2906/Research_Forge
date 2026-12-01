@@ -46,7 +46,7 @@ export class AnalyticsService {
       where: { run: runWhere },
     });
     const totalSources = await prisma.researchSource.count({
-      where: { workspaceId },
+      where: { workspaceId: targetWorkspaceId },
     });
     const totalClaims = await prisma.researchClaim.count({
       where: { run: runWhere },
@@ -68,6 +68,8 @@ export class AnalyticsService {
       totalReports,
       totalSources,
       totalClaims,
+      totalSourcesDiscovered: totalSources,
+      totalClaimsVerified: totalClaims,
       tokens: {
         totalTokens: tokenAgg._sum.totalTokens || 0,
         promptTokens: tokenAgg._sum.promptTokens || 0,
@@ -81,10 +83,11 @@ export class AnalyticsService {
    * Retrieves LLM token usage and cost analytics
    */
   static async getUsage(workspaceId, userId, filter = {}) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
     const where = {
-      run: { project: { workspaceId } },
+      run: { project: { workspaceId: targetWorkspaceId } },
       ...(filter.fromDate || filter.toDate
         ? {
             createdAt: {
@@ -147,9 +150,10 @@ export class AnalyticsService {
    * Retrieves research run execution metrics
    */
   static async getRunsAnalytics(workspaceId, userId) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
-    const runWhere = { project: { workspaceId } };
+    const runWhere = { project: { workspaceId: targetWorkspaceId } };
 
     const totalRuns = await prisma.researchRun.count({ where: runWhere });
     const completedRuns = await prisma.researchRun.count({
@@ -206,10 +210,11 @@ export class AnalyticsService {
    * Retrieves agent execution performance metrics
    */
   static async getAgentsAnalytics(workspaceId, userId) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
     const executions = await prisma.agentExecution.findMany({
-      where: { run: { project: { workspaceId } } },
+      where: { run: { project: { workspaceId: targetWorkspaceId } } },
       select: {
         agentName: true,
         status: true,
@@ -261,10 +266,11 @@ export class AnalyticsService {
    * Retrieves model usage breakdown (Groq, OpenAI, etc.)
    */
   static async getModelsAnalytics(workspaceId, userId) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
     const invocations = await prisma.lLMInvocation.findMany({
-      where: { run: { project: { workspaceId } } },
+      where: { run: { project: { workspaceId: targetWorkspaceId } } },
       select: {
         provider: true,
         modelName: true,
@@ -319,10 +325,11 @@ export class AnalyticsService {
    * Retrieves MCP tool call analytics
    */
   static async getMcpAnalytics(workspaceId, userId) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
     const calls = await prisma.mCPToolCall.findMany({
-      where: { run: { project: { workspaceId } } },
+      where: { run: { project: { workspaceId: targetWorkspaceId } } },
       select: {
         toolName: true,
         status: true,

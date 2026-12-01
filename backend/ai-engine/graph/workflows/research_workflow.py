@@ -18,6 +18,7 @@ from graph.nodes import (
     evidence_extraction_node,
     verification_node,
     contradiction_node,
+    coverage_node,
     gap_analysis_node,
     synthesis_node,
     citation_validation_node,
@@ -46,6 +47,7 @@ def create_research_workflow() -> StateGraph:
     workflow.add_node("evidence_extraction", evidence_extraction_node)
     workflow.add_node("verification", verification_node)
     workflow.add_node("contradiction", contradiction_node)
+    workflow.add_node("coverage", coverage_node)
     workflow.add_node("gap_analysis", gap_analysis_node)
     workflow.add_node("synthesis", synthesis_node)
     workflow.add_node("citation_validation", citation_validation_node)
@@ -84,7 +86,8 @@ def create_research_workflow() -> StateGraph:
     # Verification pipeline
     workflow.add_edge("evidence_extraction", "verification")
     workflow.add_edge("verification", "contradiction")
-    workflow.add_edge("contradiction", "gap_analysis")
+    workflow.add_edge("contradiction", "coverage")
+    workflow.add_edge("coverage", "gap_analysis")
 
     # Gap analysis -> (conditional: loop back to web_research OR proceed to synthesis)
     workflow.add_conditional_edges(

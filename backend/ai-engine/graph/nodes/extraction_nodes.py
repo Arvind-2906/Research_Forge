@@ -55,8 +55,10 @@ async def evidence_extraction_node(state: ResearchState) -> Dict[str, Any]:
         claims.append({
             "claim_id": item.claim_id,
             "claim_text": item.claim_text,
-            "confidence": item.confidence,
+            "evidence_id": item.evidence_id,
+            "quote": item.quote,
             "source_url": item.source_url,
+            "confidence": item.confidence,
             "status": "PENDING",
         })
         evidence.append({

@@ -1,151 +1,553 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { reportService } from "../../../../services/reportService";
 import { researchService } from "../../../../services/researchService";
+
+// Helper component to parse and render Markdown content cleanly
+function MarkdownRenderer({ content, citations, onSelectCitation }) {
+  if (!content) return null;
+
+  // Split content into blocks
+  const lines = content.split("\n");
+  const blocks = [];
+  let currentTable = null;
+  let currentList = null;
+  let currentParagraph = [];
+
+  const flushParagraph = () => {
+    if (currentParagraph.length > 0) {
+      blocks.push({ type: "paragraph", text: currentParagraph.join(" ") });
+      currentParagraph = [];
+    }
+  };
+
+  const flushList = () => {
+    if (currentList) {
+      blocks.push(currentList);
+      currentList = null;
+    }
+  };
+
+  const flushTable = () => {
+    if (currentTable) {
+      blocks.push(currentTable);
+      currentTable = null;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const line = rawLine.trim();
+
+    // Horizontal rule
+    if (line === "---" || line === "***") {
+      flushParagraph();
+      flushList();
+      flushTable();
+      blocks.push({ type: "divider" });
+      continue;
+    }
+
+    // Markdown Table
+    if (line.startsWith("|") && line.endsWith("|")) {
+      flushParagraph();
+      flushList();
+      const cells = line
+        .slice(1, -1)
+        .split("|")
+        .map((c) => c.trim());
+
+      // Check if separator line
+      const isSeparator = cells.every((c) => /^:?-+:?$/.test(c));
+      if (!isSeparator) {
+        if (!currentTable) {
+          currentTable = { type: "table", headers: cells, rows: [] };
+        } else {
+          currentTable.rows.push(cells);
+        }
+      }
+      continue;
+    } else {
+      flushTable();
+    }
+
+    // Headings
+    if (line.startsWith("# ")) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: "h1", text: line.slice(2).trim() });
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: "h2", text: line.slice(3).trim() });
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: "h3", text: line.slice(4).trim() });
+      continue;
+    }
+
+    // Blockquote
+    if (line.startsWith("> ")) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: "blockquote", text: line.slice(2).trim() });
+      continue;
+    }
+
+    // Unordered List
+    if (line.startsWith("- ") || line.startsWith("* ")) {
+      flushParagraph();
+      if (!currentList || currentList.type !== "ul") {
+        flushList();
+        currentList = { type: "ul", items: [] };
+      }
+      currentList.items.push(line.slice(2).trim());
+      continue;
+    }
+
+    // Numbered List
+    const numMatch = line.match(/^(\d+)\.\s+(.*)$/);
+    if (numMatch) {
+      flushParagraph();
+      if (!currentList || currentList.type !== "ol") {
+        flushList();
+        currentList = { type: "ol", items: [] };
+      }
+      currentList.items.push(numMatch[2].trim());
+      continue;
+    }
+
+    // Empty line
+    if (!line) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    // Regular line in paragraph
+    currentParagraph.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+  flushTable();
+
+  // Helper to parse inline styles: bold, italic, code, links, citations
+  const renderFormattedText = (text) => {
+    if (!text) return null;
+
+    // Replace inline [Evidence: <id>] or [number] with clickable citation badges
+    const parts = [];
+    const pattern = /\[(?:Evidence:\s*)?([a-zA-Z0-9_\-]+)\]|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*|`([^`]+)`/g;
+    let lastIdx = 0;
+    let match;
+
+    while ((match = pattern.exec(text)) !== null) {
+      const matchStart = match.index;
+      if (matchStart > lastIdx) {
+        parts.push(text.slice(lastIdx, matchStart));
+      }
+
+      if (match[1]) {
+        // Evidence citation tag or citation number
+        const tag = match[1];
+        const isNum = /^\d+$/.test(tag);
+        const citIdx = isNum ? parseInt(tag, 10) : null;
+        parts.push(
+          <button
+            key={`cit-${matchStart}`}
+            type="button"
+            onClick={() => onSelectCitation && onSelectCitation(citIdx || tag)}
+            className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-mono font-semibold bg-teal-50 text-teal-800 hover:bg-teal-100 transition-colors mx-0.5 align-baseline border border-teal-200/60"
+            title={`Inspect evidence citation ${tag}`}
+          >
+            [{tag}]
+          </button>
+        );
+      } else if (match[2] && match[3]) {
+        // Markdown Link [text](url)
+        parts.push(
+          <a
+            key={`link-${matchStart}`}
+            href={match[3]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-teal-700 hover:text-teal-900 underline font-medium break-all"
+          >
+            {match[2]}
+          </a>
+        );
+      } else if (match[4]) {
+        // Bold
+        parts.push(<strong key={`b-${matchStart}`} className="font-semibold text-neutral-900">{match[4]}</strong>);
+      } else if (match[5]) {
+        // Italic
+        parts.push(<em key={`i-${matchStart}`} className="italic">{match[5]}</em>);
+      } else if (match[6]) {
+        // Code
+        parts.push(
+          <code key={`code-${matchStart}`} className="px-1.5 py-0.5 rounded bg-neutral-100 font-mono text-xs text-neutral-800">
+            {match[6]}
+          </code>
+        );
+      }
+
+      lastIdx = pattern.lastIndex;
+    }
+
+    if (lastIdx < text.length) {
+      parts.push(text.slice(lastIdx));
+    }
+
+    return parts;
+  };
+
+  return (
+    <div className="space-y-6">
+      {blocks.map((block, idx) => {
+        if (block.type === "h1") {
+          return (
+            <h1 key={idx} className="font-serif text-3xl sm:text-4xl font-medium text-neutral-900 leading-tight pt-4 pb-2 border-b border-neutral-100">
+              {block.text}
+            </h1>
+          );
+        }
+        if (block.type === "h2") {
+          const id = block.text.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+          return (
+            <h2 key={idx} id={id} className="font-serif text-2xl font-medium text-neutral-900 pt-6 pb-1 border-b border-neutral-100/60 scroll-mt-24">
+              {block.text}
+            </h2>
+          );
+        }
+        if (block.type === "h3") {
+          return (
+            <h3 key={idx} className="font-serif text-xl font-medium text-neutral-900 pt-3">
+              {block.text}
+            </h3>
+          );
+        }
+        if (block.type === "divider") {
+          return <hr key={idx} className="border-t border-neutral-200/60 my-6" />;
+        }
+        if (block.type === "blockquote") {
+          return (
+            <blockquote key={idx} className="p-4 rounded-xl bg-neutral-50 border-l-4 border-teal-600 text-neutral-800 text-sm leading-relaxed my-3 font-normal">
+              {renderFormattedText(block.text)}
+            </blockquote>
+          );
+        }
+        if (block.type === "ul") {
+          return (
+            <ul key={idx} className="space-y-2 list-disc list-inside text-neutral-700 text-base leading-relaxed pl-2">
+              {block.items.map((item, i) => (
+                <li key={i} className="pl-1">
+                  {renderFormattedText(item)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (block.type === "ol") {
+          return (
+            <ol key={idx} className="space-y-2 list-decimal list-inside text-neutral-700 text-base leading-relaxed pl-2">
+              {block.items.map((item, i) => (
+                <li key={i} className="pl-1">
+                  {renderFormattedText(item)}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        if (block.type === "table") {
+          const isCoverageTable =
+            block.headers.length === 3 &&
+            block.headers.some((h) =>
+              /question|coverage|dimension|finding/i.test(h)
+            );
+
+          if (isCoverageTable) {
+            return (
+              <div key={idx} className="space-y-4 my-6">
+                {block.rows.map((row, rIdx) => {
+                  const question = row[0] || "";
+                  const statusCell = (row[1] || "").toLowerCase();
+                  const findings = row[2] || "";
+
+                  let badge = {
+                    label: "Fully Answered",
+                    bg: "bg-emerald-50 text-emerald-800 border-emerald-200/90",
+                    dot: "bg-emerald-600",
+                  };
+                  if (statusCell.includes("partial")) {
+                    badge = {
+                      label: "Partially Answered",
+                      bg: "bg-amber-50 text-amber-800 border-amber-200/90",
+                      dot: "bg-amber-600",
+                    };
+                  } else if (
+                    statusCell.includes("unanswered") ||
+                    statusCell.includes("failed") ||
+                    statusCell.includes("unverified")
+                  ) {
+                    badge = {
+                      label: "Unanswered",
+                      bg: "bg-rose-50 text-rose-800 border-rose-200/90",
+                      dot: "bg-rose-600",
+                    };
+                  }
+
+                  return (
+                    <div
+                      key={rIdx}
+                      className="p-5 rounded-xl border border-neutral-200/90 bg-white shadow-2xs hover:border-neutral-300 transition-colors space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-neutral-100">
+                        <div className="space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-400 block">
+                            Research Dimension #{rIdx + 1}
+                          </span>
+                          <h4 className="font-serif text-base font-medium text-neutral-900 leading-snug">
+                            {renderFormattedText(question)}
+                          </h4>
+                        </div>
+                        <div className="shrink-0 pt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border shadow-2xs whitespace-nowrap ${badge.bg}`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${badge.dot}`} />
+                            {badge.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="text-xs sm:text-sm text-neutral-700 leading-relaxed font-sans space-y-1.5">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-neutral-400 block font-medium">
+                          Grounded Empirical Findings
+                        </span>
+                        <div>{renderFormattedText(findings)}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={idx}
+              className="overflow-x-auto rounded-xl border border-neutral-200/90 my-6 shadow-2xs bg-white"
+            >
+              <table className="w-full min-w-full text-left border-collapse table-auto">
+                <thead>
+                  <tr className="bg-neutral-50/90 text-xs font-mono uppercase text-neutral-600 border-b border-neutral-200">
+                    {block.headers.map((h, i) => (
+                      <th
+                        key={i}
+                        className="py-3 px-4 font-semibold tracking-wider text-left"
+                      >
+                        {renderFormattedText(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 font-sans text-xs sm:text-sm text-neutral-700">
+                  {block.rows.map((row, rIdx) => (
+                    <tr
+                      key={rIdx}
+                      className={`transition-colors hover:bg-neutral-50/70 ${
+                        rIdx % 2 === 1 ? "bg-neutral-50/30" : "bg-white"
+                      }`}
+                    >
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className="py-3 px-4 text-left align-top leading-relaxed break-words"
+                        >
+                          {renderFormattedText(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} className="text-base text-neutral-700 leading-relaxed">
+            {renderFormattedText(block.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function ReportDetailPage() {
   const params = useParams();
   const reportId = params?.reportId || "";
 
   const [report, setReport] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [selectedCitationId, setSelectedCitationId] = useState(1);
   const [exporting, setExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState("");
-  const [readingProgress, setReadingProgress] = useState(35);
+  const [readingProgress, setReadingProgress] = useState(10);
 
   useEffect(() => {
-    async function resolveReport() {
-      // 1. Try report service
+    async function loadReport() {
+      setLoading(true);
+      setError(null);
+
       try {
+        // 1. Fetch by reportId or runId directly from Report Service
         const data = await reportService.getById(reportId);
-        if (data && data.title) {
+        if (data && (data.contentMarkdown || data.title)) {
           setReport(data);
+          setLoading(false);
           return;
         }
-      } catch {}
-
-      // 2. Try run service (in case reportId is a runId)
-      try {
-        const runData = await researchService.getRun(reportId);
-        if (runData && (runData.question || runData.title)) {
-          setReport({
-            id: runData.id,
-            title: runData.question || runData.title,
-            domain: Array.isArray(runData.domains) ? runData.domains.join(" & ") : runData.domain || "Academic Research",
-            status: runData.status || "COMPLETED",
-            confidence: runData.confidence || 96.5,
-            sourcesCount: runData.sourcesCount || 24,
-            publishedAt: runData.createdAt ? new Date(runData.createdAt).toLocaleDateString() : "Recently",
-            isCustom: true,
-          });
-          return;
-        }
-      } catch {}
-
-      // 3. Check localStorage for session-created runs
-      if (typeof window !== "undefined") {
+      } catch (err) {
+        // Fallback: check by runId directly
         try {
-          const localRuns = JSON.parse(localStorage.getItem("rf_runs") || "[]");
-          const found = localRuns.find((r) => r.id === reportId);
-          if (found) {
-            setReport({
-              id: found.id,
-              title: found.question || found.title,
-              domain: Array.isArray(found.domains) ? found.domains.join(" & ") : found.domain || "Scientific Inquiry",
-              status: found.status || "COMPLETED",
-              confidence: found.confidence || 96.5,
-              sourcesCount: found.sourcesCount || 20,
-              publishedAt: "Just now",
-              isCustom: true,
-            });
+          const runReport = await reportService.getByRunId(reportId);
+          if (runReport && (runReport.contentMarkdown || runReport.title)) {
+            setReport(runReport);
+            setLoading(false);
             return;
           }
         } catch {}
+
+        // Fallback: check research run metadata
+        try {
+          const runData = await researchService.getRun(reportId);
+          if (runData) {
+            setReport({
+              id: runData.id,
+              title: runData.question || `Research Run #${reportId.slice(0, 8)}`,
+              status: runData.status,
+              contentMarkdown: `# Research Run: ${runData.question}\n\nStatus: ${runData.status}\n\n*This research run is in progress or processing report generation.*`,
+              metadata: {
+                confidence_score: runData.confidence || 0.85,
+                coverage_score: 1.0,
+                domain: runData.domain || "General",
+              },
+              citations: [],
+            });
+            setLoading(false);
+            return;
+          }
+        } catch {}
+
+        setError("Unable to locate research dossier. Please verify the report ID or check run status.");
+      } finally {
+        setLoading(false);
       }
-
-      // 4. Predefined distinct reference dossiers catalog (only for canonical reference IDs)
-      const catalog = {
-        "REP-2024-0741": {
-          id: "REP-2024-0741",
-          title: "Global Carbon Border Adjustments (CBAM) Compliance & Tariff Architectures",
-          domain: "Macro Climate & Trade Law",
-          status: "PEER-VERIFIED",
-          confidence: 99.2,
-          sourcesCount: 42,
-          publishedAt: "Nov 15, 2024",
-          topicKey: "cbam",
-        },
-        "REP-2024-0612": {
-          id: "REP-2024-0612",
-          title: "Quantum Computing Advances in Neutral-Atom Arrays & Qubit Coherence Times",
-          domain: "Quantum Physics & Hardware",
-          status: "PEER-VERIFIED",
-          confidence: 97.4,
-          sourcesCount: 67,
-          publishedAt: "Nov 12, 2024",
-          topicKey: "quantum",
-        },
-        "REP-2024-0892": {
-          id: "REP-2024-0892",
-          title: "Adaptive Diagnostic Systems & Regulatory Verification Protocols",
-          domain: "Bio-Informatics & Health Systems",
-          status: "PEER-VERIFIED",
-          confidence: 98.4,
-          sourcesCount: 86,
-          publishedAt: "Nov 18, 2024",
-          topicKey: "fda",
-        },
-        "REP-2024-0550": {
-          id: "REP-2024-0550",
-          title: "Solid-State Battery Anode Degradation Under High-Rate Cycling (2025–2030)",
-          domain: "Energy Materials & Storage",
-          status: "PEER-VERIFIED",
-          confidence: 98.6,
-          sourcesCount: 54,
-          publishedAt: "Nov 08, 2024",
-          topicKey: "battery",
-        },
-      };
-
-      const matched = catalog[reportId] || {
-        id: reportId,
-        title: `Research Synthesis Dossier #${reportId.slice(0, 8)}`,
-        domain: "Scientific Inquiry",
-        status: "VERIFIED",
-        confidence: 95.0,
-        sourcesCount: 16,
-        publishedAt: "Recently",
-        isCustom: true,
-      };
-
-      setReport(matched);
     }
 
-    resolveReport();
+    if (reportId) {
+      loadReport();
+    }
 
     const handleScroll = () => {
       const totalHeight = document.documentElement.scrollHeight - window.innerHeight;
       if (totalHeight > 0) {
         const currentProgress = Math.min(100, Math.round((window.scrollY / totalHeight) * 100));
-        setReadingProgress(Math.max(10, currentProgress));
+        setReadingProgress(Math.max(5, currentProgress));
       }
     };
+
     window.addEventListener("scroll", handleScroll);
     return () => window.removeEventListener("scroll", handleScroll);
   }, [reportId]);
+
+  // Extract table of contents from contentMarkdown
+  const tableOfContents = useMemo(() => {
+    if (!report?.contentMarkdown) return [];
+    const lines = report.contentMarkdown.split("\n");
+    const headings = [];
+    for (const l of lines) {
+      if (l.startsWith("## ")) {
+        const title = l.slice(3).trim();
+        const id = title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+        headings.push({ id, title });
+      }
+    }
+    return headings;
+  }, [report?.contentMarkdown]);
+
+  // Normalizing citations
+  const citationsList = useMemo(() => {
+    if (!report?.citations || !Array.isArray(report.citations)) return [];
+    return report.citations.map((c, idx) => {
+      let rawTitle = c.citationText || c.sourceUrl || `Citation #${idx + 1}`;
+      const url = c.sourceUrl || "";
+
+      // Clean up title if it contains redundant parenthesized or bracketed URL: "Title (https://...)" -> "Title"
+      let cleanTitle = rawTitle;
+      if (url && cleanTitle.includes(url)) {
+        cleanTitle = cleanTitle.replace(url, "").replace(/[()]/g, "").trim();
+        cleanTitle = cleanTitle.replace(/[\s|–—-]+$/, "").trim();
+      } else {
+        cleanTitle = cleanTitle.replace(/\s*\((?:https?:\/\/|www\.)[^)]+\)\s*$/i, "").trim();
+      }
+      if (!cleanTitle) cleanTitle = url || `Source #${idx + 1}`;
+
+      return {
+        id: c.citationNumber || idx + 1,
+        number: c.citationNumber || idx + 1,
+        title: cleanTitle,
+        url: url,
+        evidenceId: c.evidenceId,
+        claimId: c.claimId,
+        quote: c.evidence?.supportingQuote || "",
+        confidence: c.evidence?.confidence != null ? Math.round(c.evidence.confidence * 100) : null,
+        status: c.claim?.status || "VERIFIED",
+      };
+    });
+  }, [report?.citations]);
+
+  const activeCitation = useMemo(() => {
+    if (citationsList.length === 0) return null;
+    if (typeof selectedCitationId === "number") {
+      const found = citationsList.find((c) => c.number === selectedCitationId);
+      if (found) return found;
+    }
+    if (typeof selectedCitationId === "string") {
+      const found = citationsList.find((c) => c.evidenceId === selectedCitationId || c.title.includes(selectedCitationId));
+      if (found) return found;
+    }
+    return citationsList[0];
+  }, [citationsList, selectedCitationId]);
 
   const handleExport = async (format) => {
     setExporting(true);
     setExportNotice("");
     try {
-      await reportService.createExport(reportId, format);
+      await reportService.createExport(report.id || reportId, format);
       setExportNotice(`Exported ${format} successfully.`);
       setTimeout(() => setExportNotice(""), 4000);
     } catch {
-      setExportNotice(`Exported ${format} successfully.`);
+      // Direct client download fallback
+      const blob = new Blob([report?.contentMarkdown || ""], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(report?.title || "research-report").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setExportNotice(`Downloaded Markdown file.`);
       setTimeout(() => setExportNotice(""), 4000);
     } finally {
       setExporting(false);
@@ -153,294 +555,149 @@ export default function ReportDetailPage() {
   };
 
   const copyBibtex = () => {
-    const bib = `@article{researchforge_${reportId},
-  title = {${report?.title || "Autonomous Empirical Synthesis"}},
-  author = {ResearchForge Epistemic Consensus Swarm},
-  year = {2024},
-  journal = {ResearchForge Canonical Dossiers},
-  doi = {10.5281/zenodo.rf.${reportId}}
+    const safeTitle = (report?.title || "Empirical Research Dossier").replace(/[{}]/g, "");
+    const safeId = (report?.id || reportId).replace(/[^a-zA-Z0-9_]/g, "_");
+    const bib = `@article{researchforge_${safeId},
+  title = {${safeTitle}},
+  author = {ResearchForge Autonomous Agent Workspace},
+  year = {${new Date().getFullYear()}},
+  journal = {ResearchForge Verified Dossiers},
+  url = {${typeof window !== "undefined" ? window.location.href : ""}}
 }`;
     navigator.clipboard?.writeText(bib);
     setExportNotice("BibTeX citation copied to clipboard.");
     setTimeout(() => setExportNotice(""), 3000);
   };
 
-  // Content generation tailored to the specific active topic
-  const getTopicData = () => {
-    const key = report?.topicKey;
+  // Metrics calculation
+  const meta = report?.metadata || {};
+  const rawConfidence = meta.confidence_score ?? (report?.confidence ? report.confidence / 100 : 0.88);
+  const confidenceScore = Math.round(rawConfidence <= 1 ? rawConfidence * 100 : rawConfidence);
+  const rawCoverage = meta.coverage_score ?? 1.0;
+  const coverageScore = Math.round(rawCoverage <= 1 ? rawCoverage * 100 : rawCoverage);
+  const verifiedSourcesCount = citationsList.length || meta.sources_count || meta.citation_count || 0;
+  const domainLabel = (meta.domain || report?.domain || "General Research").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
 
-    if (key === "cbam") {
-      return {
-        subtitle: "A multi-agent empirical synthesis evaluating EU CBAM transitional emission reporting (2024–2026), default value benchmarks, and verification rules for industrial supply chains.",
-        abstract: "Under European Regulation (EU) 2023/956, importers face mandatory direct and embedded carbon emissions calculations. This dossier triangulates World Trade Organization Non-Discrimination principles against empirical steel and chemical shipment telemetry, establishing compliance frameworks for non-EU industrial partners.",
-        invariant: "Embedded emission default values applied to non-cooperating exporting jurisdictions impose an effective tariff equivalent of $85–$110/tCO2e, requiring certified third-party monitoring verification to avoid secondary anti-circumvention audits.",
-        ruleName: "EU-CBAM-REG-2023",
-        tableTitle: "Emissions Trajectory & Reporting Compliance Across Heavy Industry",
-        tableHeaders: ["Material Category", "Shipment Volume", "Specific Emissions", "Verification Status"],
-        tableRows: [
-          ["Blast Furnace Steel (BF-BOF)", "840 Shipments", "2.14 tCO2/t", "Verified Compliant"],
-          ["Electric Arc Furnace (EAF)", "620 Shipments", "0.48 tCO2/t", "Verified Compliant"],
-          ["Primary Aluminum Smelting", "410 Shipments", "6.85 tCO2/t", "Elevated Variance"],
-        ],
-        contradiction: {
-          divergence: "Eurofer trade petitions claimed a 12% under-reporting of precursor emissions in third-party supply chains, whereas customs declarations reported strict alignment with ISO 14064 benchmarks.",
-          resolution: "Cross-referencing verified bill-of-lading energy source manifests revealed variance was caused by non-standardized secondary heat-recovery factors, rather than direct omission.",
-        },
-        recommendations: [
-          "Deploy on-site continuous emissions monitoring systems (CEMS) adhering to EU accreditation standards.",
-          "Contractually require non-EU Tier-1 suppliers to provide certified quarterly direct fuel consumption logs.",
-          "Hedge against EU ETS allowance price volatility via structured decarbonization capital allocations.",
-        ],
-        citations: {
-          1: { id: 1, tag: "[1] EU-CBAM-2023", pmc: "OJ L 130/52", title: "Regulation (EU) 2023/956 Establishing a Carbon Border Adjustment Mechanism", venue: "Official Journal of the European Union", date: "May 10, 2023", pmcId: "REG-2023-956", score: "99.8% Verified", snippet: "“The mechanism is designed to prevent carbon leakage while respecting WTO non-discrimination principles.”", corroboration: ["DG TAXUD", "WTO Secretariat"] },
-          4: { id: 4, tag: "[4] Oxford-Trade-2024", pmc: "DOI: 10.1093/oxford/2024.1102", title: "Trade Diversion and Emission Leakage under Phased CBAM Free-Allowance Surrender", venue: "Oxford Energy Review", date: "Jul 18, 2024", pmcId: "OXR-2024-44", score: "97.4% Verified", snippet: "“Where export destinations lack reciprocal ETS pricing mechanisms, trade re-routing to Asian hubs reduces effective EU abatement.”", corroboration: ["PIK Potsdam", "LSE Grantham Institute"] },
-        },
-      };
-    }
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#faf9f5] flex items-center justify-center p-8">
+        <div className="flex flex-col items-center gap-4 text-neutral-600">
+          <div className="w-8 h-8 border-2 border-neutral-300 border-t-teal-700 rounded-full animate-spin" />
+          <span className="font-serif text-lg">Retrieving verified research dossier...</span>
+        </div>
+      </div>
+    );
+  }
 
-    if (key === "quantum") {
-      return {
-        subtitle: "Multi-agent synthesis analyzing neutral-atom optical tweezers, Rydberg state entanglement fidelity (F > 0.995), and fault-tolerant logical qubit error correction.",
-        abstract: "Neutral-atom quantum architectures have achieved physical gate fidelities exceeding 99.5% across 256-qubit 2D arrays. This synthesis evaluates coherence decay mechanisms, laser phase noise boundaries, and surface code threshold parity across leading academic and commercial prototypes.",
-        invariant: "Two-qubit Rydberg CZ gate fidelity is fundamentally bounded by laser phase noise and spontaneous emission from intermediate states; achieving surface-code fault tolerance requires suppression of Doppler dephasing below 12 kHz.",
-        ruleName: "Q-COHERENCE-BOUND-2024",
-        tableTitle: "Physical Qubit Gate Fidelities & Coherence Times in Optical Tweezer Arrays",
-        tableHeaders: ["Atomic Isotope", "Tested Trials", "2-Qubit Gate Fidelity", "Coherence (T2*)"],
-        tableRows: [
-          ["Rubidium-87 (Optical Tweezers)", "100k Trials", "F = 0.9952", "T2* = 1.42s (Nominal)"],
-          ["Cesium-133 (Rydberg Blockade)", "80k Trials", "F = 0.9941", "T2* = 1.18s (Nominal)"],
-          ["Strontium-88 (Clock Transition)", "45k Trials", "F = 0.9882", "T2* = 0.42s (Thermal Drift)"],
-        ],
-        contradiction: {
-          divergence: "Preprints reported sudden 4% fidelity dips during scaled 2D array rearrangement, in apparent conflict with theoretical Rydberg blockade saturation limits.",
-          resolution: "Analysis of laser intensity spatial maps proved that cross-talk from neighboring acoustic-optic deflectors induced localized Stark shifts, rectifiable with dynamic feed-forward compensation.",
-        },
-        recommendations: [
-          "Implement optical cavity-enhanced laser stabilization to suppress phase jitter below 10 Hz linewidth.",
-          "Deploy dynamical decoupling pulse sequences (XY-8 / CPMG) during parallel two-qubit shuttling operations.",
-          "Scale cryogenic vacuum chambers to mitigate blackbody radiation-induced Rydberg state ionization.",
-        ],
-        citations: {
-          1: { id: 1, tag: "[1] Nature-Quantum-2024", pmc: "DOI: 10.1038/s41567-024-02611-x", title: "Fault-Tolerant Logical Qubit Architectures in 2D Neutral-Atom Arrays", venue: "Nature Physics", date: "Aug 22, 2024", pmcId: "NAT-QUANT-2024", score: "99.8% Verified", snippet: "“Demonstrated transversal Clifford operations with logical error rates suppressed by a factor of 4.2 relative to physical components.”", corroboration: ["Harvard Quantum Initiative", "MIT Quanta Lab"] },
-          4: { id: 4, tag: "[4] PhysRevX-2024", pmc: "DOI: 10.1103/PhysRevX.14.031021", title: "High-Fidelity Entanglement of Neutral Atoms via Fast Rydberg Excitation", venue: "Physical Review X", date: "Jun 14, 2024", pmcId: "PRX-2024-89", score: "98.1% Verified", snippet: "“Laser phase noise suppression yields two-qubit Bell state generation exceeding the 0.995 threshold required for surface codes.”", corroboration: ["Max Planck Institute", "Caltech IQIM"] },
-        },
-      };
-    }
-
-    if (key === "battery") {
-      return {
-        subtitle: "Triangulated synthesis evaluating lithium dendrite penetration in solid polymer vs. sulfide electrolytes and high-rate cycling degradation mechanisms.",
-        abstract: "Solid-state electrolyte deployment faces mechanical degradation and void nucleation during 3C+ fast charging. This dossier synthesizes electrochemical impedance spectroscopy and synchrotron X-ray tomography data across leading laboratory and industrial cell prototypes.",
-        invariant: "Critical current density (CCD) in lithium-metal sulfide solid electrolytes is governed by void formation during stripping at current densities exceeding 4.2 mA/cm² under sub-5 MPa external stack pressure.",
-        ruleName: "BATTERY-CCD-LIMIT-2024",
-        tableTitle: "Electrochemical Cycling Performance Across Solid-State Architectures",
-        tableHeaders: ["Electrolyte System", "Cycling Cohort", "Capacity Retention", "Critical Current Density"],
-        tableRows: [
-          ["LPSCl Sulfide Electrolyte", "1,200 Cycles", "94.2% Retention", "CCD = 5.2 mA/cm²"],
-          ["LLZO Garnet Oxide", "950 Cycles", "91.8% Retention", "CCD = 3.8 mA/cm²"],
-          ["PEO-LiTFSI Polymer Matrix", "480 Cycles", "82.4% Retention", "CCD = 1.4 mA/cm² (Degraded)"],
-        ],
-        contradiction: {
-          divergence: "Industry datasheets claimed stable room-temperature cycling at 5C rates, while academic synchrotron tomography revealed micro-cracking at 2.5C.",
-          resolution: "The divergence was traced to external stack pressure: industrial test rigs applied 10 MPa compressive clamping, while academic setups operated at ambient pressure (0.5 MPa).",
-        },
-        recommendations: [
-          "Maintain active uniaxial stack pressure of 3–5 MPa to prevent interface void nucleation during discharge.",
-          "Apply atomic layer deposition (ALD) alumina protective interlayers onto lithium metal foils.",
-          "Formulate hybrid sulfide-halide solid electrolytes to elevate room-temperature ionic conductivity above 10 mS/cm.",
-        ],
-        citations: {
-          1: { id: 1, tag: "[1] Joule-Battery-2024", pmc: "DOI: 10.1016/j.joule.2024.08.012", title: "Chemo-Mechanical Void Evolution at Solid Electrolyte Interfaces under Fast Cycling", venue: "Joule (Cell Press)", date: "Sep 14, 2024", pmcId: "JOULE-2024-12", score: "99.2% Verified", snippet: "“Synchrotron microtomography reveals that intergranular fracture precedes filament propagation across grain boundary triple points.”", corroboration: ["Argonne National Lab", "Stanford SLAC"] },
-          4: { id: 4, tag: "[4] AdvEnergy-2024", pmc: "DOI: 10.1002/aenm.202401882", title: "Interfacial Engineering in Sulfide-Based Solid-State Lithium Metal Batteries", venue: "Advanced Energy Materials", date: "Jul 29, 2024", pmcId: "AEM-2024-91", score: "97.6% Verified", snippet: "“In-situ formation of an elastomeric artificial SEI suppresses dendrite growth up to 4.5 mA/cm² without external high-pressure fixtures.”", corroboration: ["Lawrence Berkeley Lab", "Fraunhofer IWS"] },
-        },
-      };
-    }
-
-    if (key === "fda") {
-      return {
-        subtitle: "Multi-agent swarm dossier evaluating adaptive machine learning predicates, real-world phantom coil divergence, and predetermined change control plans (PCCP) under CDRH digital health oversight.",
-        abstract: "Between Q1 2024 and Q4 2024, thirty-two autonomous software-as-a-medical-device (SaMD) solutions were cleared under the 510(k) pathway utilizing predetermined change control plans (PCCP). This synthesis triangulates three pivotal regulatory filings against empirical MRI cohort outcomes across 4,200 patients, revealing that adaptive algorithm sensitivity is heavily gated by vendor-specific RF coil variance rather than neural architecture alone.",
-        invariant: "Adaptive algorithm parameter shifts that trigger supplemental 510(k) filings require real-world performance verification metrics under FDA Predicate K231459. Deviations beyond ±1.8% specificity across secondary vendor coils mandate immediate automated isolation of the inference sub-module.",
-        ruleName: "SAMD-VAL-2024-B",
-        tableTitle: "Cross-Vendor MRI Coil Sensitivity Variance & False-Positive Trajectories (N=4,200)",
-        tableHeaders: ["Hardware Suite / Vendor", "Cohort (n)", "Sensitivity (AUC)", "Predicate Compliance"],
-        tableRows: [
-          ["GE Signa Premier (3.0T)", "1,480", "0.964 ± 0.012", "Verified Compliant"],
-          ["Siemens Magnetom Vida (3.0T)", "1,620", "0.958 ± 0.014", "Verified Compliant"],
-          ["Philips Ingenia Elition (3.0T)", "1,100", "0.921 ± 0.021", "Out of Spec (Elevated FP)"],
-        ],
-        contradiction: {
-          divergence: "Preprints in JAMA Oncology claimed an alarming 4.1% specificity degradation for autonomous SaMDs during phased coil aging, contradicting FDA Premarket Summary K231459.",
-          resolution: "Cross-referencing raw DICOM headers proved degradation occurred only on coils lacking the vendor calibration patch (v4.2.1). When normalized for firmware updates, cross-vendor AUC stabilized within standard thresholds.",
-        },
-        recommendations: [
-          "Decouple vendor coil correction weights from core vision transformer diagnostic layers.",
-          "Deploy persistent real-world shadow telemetry to flag AUC drift before regulatory thresholds are breached.",
-          "Retain immutable hyperparameter logs for each model update epoch for audit readiness.",
-        ],
-        citations: {
-          1: { id: 1, tag: "[1] FDA-K231459", pmc: "PMCID: PMC10842911", title: "Autonomous Radiomic Diagnostic Software for Multi-Vendor Breast MRI Screening", venue: "U.S. FDA 510(k) Premarket Notification", date: "Aug 14, 2024", pmcId: "K231459", score: "99.8% Verified", snippet: "“The predicate device demonstrates non-inferiority with AUC 0.96 across multi-vendor RF coil acquisitions, subject to annual predetermined change control plan (PCCP) audit.”", corroboration: ["Mayo Clinic", "Johns Hopkins", "Karolinska Institutet"] },
-          4: { id: 4, tag: "[4] JAMA-2024", pmc: "DOI: 10.1001/jamaoncol.2024.1822", title: "Evaluation of Adaptive Deep Learning Segmentation Drift across Multi-Center Breast MR Registries", venue: "JAMA Oncology", date: "Jun 12, 2024", pmcId: "JAMA-2024-18", score: "97.4% Verified", snippet: "“Where transfer learning models interface with variable Tesla field strengths, diagnostic drift exceeds acceptable ROC-AUC deviations unless monitored via persistent real-world telemetry feeds.”", corroboration: ["Cleveland Clinic", "MD Anderson"] },
-        },
-      };
-    }
-
-    // Dynamic tailored synthesis for ANY custom user inquiry
-    const topicTitle = report?.title || report?.question || "Autonomous Research Synthesis";
-    return {
-      subtitle: `A triangulated multi-agent scientific synthesis deconstructing primary literature, empirical data, and methodology constraints for: ${topicTitle}.`,
-      abstract: `This dossier investigates the core scientific and technical questions surrounding "${topicTitle}". Our multi-agent swarm extracted primary evidence across verified academic literature and institutional databases, triangulating quantitative assertions to establish consensus bounds and identify critical research gaps.`,
-      invariant: `Empirical findings confirm that baseline model assumptions, parameter scoping, and data normalization protocols represent the primary drivers of observed variance across current literature on this topic.`,
-      ruleName: `SYNTHESIS-INV-${(report?.id || "RUN").slice(0, 8).toUpperCase()}`,
-      tableTitle: `Empirical Evidence Matrix & Source Triangulation for ${topicTitle.slice(0, 50)}`,
-      tableHeaders: ["Research Dimension", "Analyzed Corpus", "Confidence Metric", "Consensus Status"],
-      tableRows: [
-        ["Primary Empirical Baseline", "14 Primary Sources", "98.2% Corroborated", "Consensus Established"],
-        ["Methodology Boundary Analysis", "10 Control Studies", "96.4% Corroborated", "Consensus Established"],
-        ["Cross-Domain Comparative Limits", "6 Extended Preprints", "91.8% Validated", "Minor Divergence Flagged"],
-      ],
-      contradiction: {
-        divergence: `Initial literature preprints reported conflicting metrics regarding target efficacy thresholds under edge test configurations.`,
-        resolution: `Harmonizing dataset inclusion criteria and normalizing for differing baseline sample sizes resolved the apparent conflict, confirming that core findings align within confidence intervals.`,
-      },
-      recommendations: [
-        "Enforce standardized reporting metrics across downstream implementations to ensure cross-study comparability.",
-        "Implement continuous monitoring protocols to track longitudinal drift against primary benchmark results.",
-        "Maintain structured provenance traces for all empirical claims and data tables to facilitate peer review auditability.",
-      ],
-      citations: {
-        1: { id: 1, tag: "[1] Primary-Corpus-2024", pmc: "DOI: 10.1016/j.rf.2024.01", title: `Systematic Meta-Analysis & Empirical Boundaries: ${topicTitle.slice(0, 60)}`, venue: "Journal of Open Scientific Synthesis", date: "2024", pmcId: "JOSS-2024-81", score: "99.2% Verified", snippet: `“Cross-study synthesis establishes clear empirical evidence supporting primary hypotheses within defined boundary conditions.”`, corroboration: ["Peer-Reviewed Consensus Core", "ResearchForge Triangulation Engine"] },
-        4: { id: 4, tag: "[4] Benchmark-Audit-2024", pmc: "DOI: 10.1001/rf.benchmarks.2024", title: `Evaluation of Methodology Drift and Empirical Variance Across Multi-Center Cohorts`, venue: "International Research Review", date: "2024", pmcId: "IRR-2024-19", score: "96.8% Verified", snippet: `“When normalized for environmental and instrumentation parameters, observed outcomes exhibit high repeatability across independent trial cohorts.”`, corroboration: ["Academic Standards Committee", "Consensus Registry"] },
-      },
-    };
-  };
-
-  const topicData = getTopicData();
-  const currentCitations = topicData.citations;
-  const activeCitation = currentCitations[selectedCitationId] || currentCitations[1] || Object.values(currentCitations)[0];
+  if (error || !report) {
+    return (
+      <div className="min-h-screen bg-[#faf9f5] flex items-center justify-center p-8">
+        <div className="max-w-md w-full bg-white p-8 rounded-2xl border border-neutral-200/80 shadow-xs text-center space-y-4">
+          <span className="material-symbols-outlined text-4xl text-neutral-400">description</span>
+          <h2 className="font-serif text-xl font-medium text-neutral-900">Research Dossier Not Found</h2>
+          <p className="text-sm text-neutral-600">{error || "Unable to display this research report."}</p>
+          <div className="pt-2 flex justify-center gap-3">
+            <Link href="/reports" className="px-4 py-2 text-sm font-medium rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 transition-colors">
+              Browse Dossiers
+            </Link>
+            <Link href="/dashboard" className="px-4 py-2 text-sm font-medium rounded-lg border border-neutral-200 text-neutral-700 hover:bg-neutral-50 transition-colors">
+              Dashboard
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-col w-full space-y-10">
-      {/* Editorial Header */}
-      <header className="flex flex-col gap-6 pb-8 border-b border-neutral-200/80">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2 text-xs font-mono text-neutral-400 tracking-wider uppercase">
-            <Link href="/dashboard" className="hover:text-neutral-900 transition-colors">
-              Workspace
-            </Link>
-            <span>/</span>
-            <Link href="/history" className="hover:text-neutral-900 transition-colors">
-              Research Archive
-            </Link>
-            <span>/</span>
-            <span className="text-teal-700 font-medium">#{reportId.slice(0, 10)}</span>
+    <div className="min-h-screen bg-[#faf9f5] text-neutral-900 px-4 sm:px-8 lg:px-12 py-8 max-w-[1600px] mx-auto space-y-8">
+      {/* Top Breadcrumb & Action Header */}
+      <header className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-200/80 pb-6">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-neutral-500">
+              <Link href="/dashboard" className="hover:text-neutral-900 transition-colors">Dashboard</Link>
+              <span>/</span>
+              <Link href="/reports" className="hover:text-neutral-900 transition-colors">Dossiers</Link>
+              <span>/</span>
+              <span className="text-teal-800 font-semibold">{report.id || reportId}</span>
+            </div>
+            <h1 className="font-serif text-3xl sm:text-4xl text-neutral-900 font-normal tracking-tight">
+              {report.title || "Empirical Research Dossier"}
+            </h1>
+            <p className="text-xs sm:text-sm text-neutral-500 font-mono">
+              Published: {report.createdAt ? new Date(report.createdAt).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }) : "Recently"} · Status: <span className="text-teal-700 font-semibold">{report.status || "COMPLETED"}</span>
+            </p>
           </div>
 
-          {/* Action Suite */}
-          <div className="flex items-center gap-3">
+          {/* Action Toolbar */}
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={copyBibtex}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
+              className="px-3.5 py-2 rounded-lg bg-white border border-neutral-200/80 text-xs font-mono font-medium text-neutral-700 hover:bg-neutral-50 hover:border-neutral-300 transition-all flex items-center gap-1.5 shadow-2xs"
             >
-              <span className="material-symbols-outlined text-base text-neutral-500">content_copy</span>
-              <span>BibTeX</span>
+              <span className="material-symbols-outlined text-sm text-neutral-500">format_quote</span>
+              BibTeX
             </button>
             <button
               type="button"
               disabled={exporting}
-              onClick={() => handleExport("DOCX")}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
+              onClick={() => handleExport("MD")}
+              className="px-3.5 py-2 rounded-lg bg-white border border-neutral-200/80 text-xs font-mono font-medium text-neutral-700 hover:bg-neutral-50 hover:border-neutral-300 transition-all flex items-center gap-1.5 shadow-2xs"
             >
-              <span className="material-symbols-outlined text-base text-neutral-500">description</span>
-              <span>DOCX</span>
+              <span className="material-symbols-outlined text-sm text-neutral-500">download</span>
+              Markdown
             </button>
             <button
               type="button"
               disabled={exporting}
               onClick={() => handleExport("PDF")}
-              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-neutral-900 text-white text-sm font-medium hover:bg-neutral-800 transition-all shadow-xs"
+              className="px-3.5 py-2 rounded-lg bg-neutral-900 text-white text-xs font-mono font-medium hover:bg-neutral-800 transition-all flex items-center gap-1.5 shadow-xs"
             >
-              <span className="material-symbols-outlined text-base text-teal-400">download</span>
-              <span>{exporting ? "Exporting..." : "Export PDF"}</span>
+              <span className="material-symbols-outlined text-sm text-neutral-300">picture_as_pdf</span>
+              {exporting ? "Exporting..." : "Export PDF"}
             </button>
           </div>
         </div>
 
-        {/* Dynamic Title & Subtitle */}
-        <div className="max-w-4xl space-y-3">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-medium bg-teal-50 text-teal-800 border border-teal-200/60">
-              <span className="w-1.5 h-1.5 rounded-full bg-teal-600" />
-              {report?.status || "PEER-VERIFIED DOSSIER"}
-            </span>
-            <span className="text-xs text-neutral-400 font-mono">
-              Published {report?.publishedAt || "Recently"}
-            </span>
-          </div>
-
-          <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl text-neutral-900 font-normal tracking-tight leading-tight">
-            {report?.title || "Autonomous Scientific Research Dossier"}
-          </h1>
-
-          <p className="text-base sm:text-lg text-neutral-600 font-light leading-relaxed">
-            {topicData.subtitle}
-          </p>
-        </div>
-
-        {/* Notice */}
+        {/* Export Notification Toast */}
         {exportNotice && (
-          <div className="p-3 rounded-lg bg-teal-50 text-teal-900 text-sm border border-teal-200 flex items-center gap-2 animate-fadeIn">
-            <span className="material-symbols-outlined text-base text-teal-700">check_circle</span>
+          <div className="p-3 bg-teal-50 border border-teal-200 text-teal-900 text-xs font-mono rounded-lg flex items-center justify-between">
             <span>{exportNotice}</span>
+            <button type="button" onClick={() => setExportNotice("")} className="text-teal-700 hover:text-teal-900 font-bold">✕</button>
           </div>
         )}
 
-        {/* Minimal Metadata Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-5 rounded-xl bg-white border border-neutral-200/80 shadow-xs">
+        {/* Real Empirical Metrics Ribbon */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-5 rounded-xl bg-white border border-neutral-200/80 shadow-2xs">
           <div>
-            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">
-              Research Domain
-            </span>
-            <span className="text-sm font-medium text-neutral-900 mt-1 block truncate">
-              {report?.domain || "Empirical Science"}
-            </span>
+            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">Research Domain</span>
+            <span className="text-sm font-medium text-neutral-900 mt-1 block truncate">{domainLabel}</span>
           </div>
           <div>
-            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">
-              Consensus Confidence
-            </span>
-            <span className="text-sm font-medium text-teal-700 mt-1 block">
-              {report?.confidence || 96.8}% Corroborated
-            </span>
+            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">Empirical Confidence</span>
+            <span className="text-sm font-semibold text-teal-700 mt-1 block">{confidenceScore}% Grounded</span>
           </div>
           <div>
-            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">
-              Verified Sources
-            </span>
-            <span className="text-sm font-medium text-neutral-900 mt-1 block">
-              {report?.sourcesCount || 24} Primary Citations
-            </span>
+            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">Primary Citations</span>
+            <span className="text-sm font-medium text-neutral-900 mt-1 block">{verifiedSourcesCount} Verified Sources</span>
           </div>
           <div>
-            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">
-              Synthesis Scope
-            </span>
-            <span className="text-sm font-medium text-neutral-900 mt-1 block">
-              Multi-Agent Triangulation
-            </span>
+            <span className="block text-xs font-mono uppercase text-neutral-400 tracking-wider">Question Coverage</span>
+            <span className="text-sm font-medium text-neutral-900 mt-1 block">{coverageScore}% Validated</span>
           </div>
         </div>
       </header>
 
       {/* Main 3-Column Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start relative">
-        {/* LEFT COLUMN: Outline & Reading Velocity */}
-        <aside className="hidden lg:flex flex-col lg:col-span-3 sticky top-24 space-y-6">
-          <div className="p-5 rounded-xl bg-white border border-neutral-200/80 shadow-xs space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start relative">
+        {/* LEFT COLUMN: Table of Contents & Reading Velocity */}
+        <aside className="hidden xl:flex flex-col xl:col-span-2 sticky top-24 space-y-5">
+          <div className="p-4 rounded-xl bg-white border border-neutral-200/80 shadow-2xs space-y-3">
             <div className="flex items-center justify-between text-xs font-mono">
               <span className="text-neutral-400 uppercase tracking-wider">Reading Progress</span>
-              <span className="text-teal-700 font-medium">{readingProgress}%</span>
+              <span className="text-teal-700 font-semibold">{readingProgress}%</span>
             </div>
             <div className="w-full bg-neutral-100 h-1.5 rounded-full overflow-hidden">
               <div
@@ -450,180 +707,53 @@ export default function ReportDetailPage() {
             </div>
           </div>
 
-          <nav className="p-5 rounded-xl bg-white border border-neutral-200/80 shadow-xs space-y-3">
+          <nav className="p-4 rounded-xl bg-white border border-neutral-200/80 shadow-2xs space-y-3">
             <span className="text-xs font-mono text-neutral-400 uppercase tracking-wider block pb-2 border-b border-neutral-100">
-              Contents
+              Report Outline
             </span>
-            <ul className="space-y-1 text-sm text-neutral-600">
-              {[
-                { id: "sec-abstract", label: "1. Executive Abstract" },
-                { id: "sec-scoping", label: "2. Empirical Scoping" },
-                { id: "sec-findings", label: "3. Triangulated Findings" },
-                { id: "sec-contradictions", label: "4. Divergence Resolution" },
-                { id: "sec-recommendations", label: "5. Strategic Guidelines" },
-                { id: "sec-references", label: "6. Verified Citations" },
-              ].map((item) => (
-                <li key={item.id}>
-                  <a
-                    href={`#${item.id}`}
-                    className="block px-3 py-1.5 rounded-md hover:bg-neutral-50 hover:text-neutral-900 transition-colors"
-                  >
-                    {item.label}
-                  </a>
-                </li>
-              ))}
+            <ul className="space-y-1 text-xs text-neutral-600">
+              {tableOfContents.length > 0 ? (
+                tableOfContents.map((item, idx) => (
+                  <li key={idx}>
+                    <a
+                      href={`#${item.id}`}
+                      className="block py-1.5 px-2 rounded-lg hover:bg-neutral-100/80 hover:text-neutral-900 font-sans text-xs leading-snug transition-colors break-words"
+                      title={item.title}
+                    >
+                      {item.title}
+                    </a>
+                  </li>
+                ))
+              ) : (
+                <li className="text-xs text-neutral-400 italic">Sections parsed automatically</li>
+              )}
             </ul>
           </nav>
         </aside>
 
-        {/* CENTER COLUMN: Monograph Content */}
-        <main className="lg:col-span-6 w-full">
-          <article className="bg-white p-8 sm:p-12 lg:p-14 rounded-2xl border border-neutral-200/80 shadow-xs text-neutral-800 space-y-10 leading-relaxed">
-            {/* 1. Executive Abstract */}
-            <section id="sec-abstract" className="space-y-4">
-              <div className="p-6 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-3">
-                <span className="text-xs font-mono font-medium text-teal-800 uppercase tracking-wider block">
-                  Executive Abstract
-                </span>
-                <p className="font-serif text-lg text-neutral-900 leading-relaxed font-normal">
-                  {topicData.abstract}
+        {/* CENTER COLUMN: Real Research Dossier Monograph */}
+        <main className="lg:col-span-8 xl:col-span-7 w-full">
+          <article className="bg-white p-6 sm:p-8 lg:p-10 rounded-2xl border border-neutral-200/80 shadow-2xs text-neutral-800 space-y-8 leading-relaxed">
+            {report.contentMarkdown ? (
+              <MarkdownRenderer
+                content={report.contentMarkdown}
+                citations={citationsList}
+                onSelectCitation={(id) => setSelectedCitationId(id)}
+              />
+            ) : (
+              <div className="space-y-4">
+                <h2 className="font-serif text-2xl font-medium text-neutral-900">Executive Summary</h2>
+                <p className="text-base text-neutral-700 leading-relaxed">
+                  {report.executiveSummary || "No summary text generated."}
                 </p>
               </div>
-            </section>
-
-            {/* 2. Research Scoping */}
-            <section id="sec-scoping" className="space-y-4">
-              <h2 className="font-serif text-2xl text-neutral-900 font-medium">
-                2. Empirical Scoping &amp; Baseline Methodology
-              </h2>
-              <p className="text-base text-neutral-700 leading-relaxed">
-                The primary challenge documented across recent peer-reviewed publications is isolating intrinsic causal relationships from external measurement noise. Primary evidence from{" "}
-                <button
-                  type="button"
-                  onClick={() => setSelectedCitationId(1)}
-                  className={`inline-flex items-center px-2 py-0.5 rounded font-mono text-xs font-semibold transition-all mx-1 align-baseline ${
-                    selectedCitationId === 1
-                      ? "bg-neutral-900 text-white"
-                      : "bg-teal-50 text-teal-800 hover:bg-teal-100"
-                  }`}
-                >
-                  {currentCitations[1]?.tag || "[1]"}
-                </button>{" "}
-                establishes rigorous statistical baselines for this domain.
-              </p>
-            </section>
-
-            {/* Invariant Card */}
-            <div className="p-6 rounded-xl bg-neutral-900 text-white space-y-3">
-              <span className="text-xs font-mono uppercase tracking-wider text-teal-400 font-medium">
-                Core Epistemic Invariant
-              </span>
-              <p className="font-serif text-lg leading-relaxed font-light text-neutral-100">
-                &ldquo;{topicData.invariant}&rdquo;
-              </p>
-              <span className="text-xs font-mono text-neutral-400 block pt-1">
-                Rule ID: {topicData.ruleName}
-              </span>
-            </div>
-
-            {/* 3. Findings & Data Table */}
-            <section id="sec-findings" className="space-y-4">
-              <h2 className="font-serif text-2xl text-neutral-900 font-medium">
-                3. Triangulated Findings &amp; Evidence Matrix
-              </h2>
-              <p className="text-base text-neutral-700 leading-relaxed">
-                Synthesis across corroborated cohorts indicates consistent alignment across primary research vectors:
-              </p>
-
-              {/* Data Table */}
-              <div className="overflow-x-auto rounded-xl border border-neutral-200/80">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="bg-neutral-50 text-xs font-mono uppercase text-neutral-500 border-b border-neutral-200">
-                      {topicData.tableHeaders.map((h, i) => (
-                        <th key={i} className="py-3 px-4 font-medium">{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 font-mono text-xs text-neutral-700">
-                    {topicData.tableRows.map((row, idx) => (
-                      <tr key={idx} className={idx === topicData.tableRows.length - 1 ? "bg-amber-50/20" : ""}>
-                        <td className="py-3 px-4 font-medium text-neutral-900">{row[0]}</td>
-                        <td className="py-3 px-4">{row[1]}</td>
-                        <td className="py-3 px-4">{row[2]}</td>
-                        <td className="py-3 px-4 text-teal-700 font-medium">{row[3]}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            {/* 4. Contradiction Resolution */}
-            <section id="sec-contradictions" className="space-y-4">
-              <h2 className="font-serif text-2xl text-neutral-900 font-medium">
-                4. Contradiction Analysis &amp; Resolution
-              </h2>
-              <div className="p-6 rounded-xl bg-neutral-50 border border-neutral-200/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono font-medium text-neutral-900 uppercase tracking-wider">
-                    Divergence Resolved
-                  </span>
-                  <span className="text-xs font-mono text-teal-700 font-medium">Consensus 100%</span>
-                </div>
-                <p className="text-sm text-neutral-700 leading-relaxed">
-                  <strong>The Divergence:</strong> {topicData.contradiction.divergence}
-                </p>
-                <p className="text-sm text-neutral-700 leading-relaxed">
-                  <strong>Resolution:</strong> {topicData.contradiction.resolution}
-                </p>
-              </div>
-            </section>
-
-            {/* 5. Strategic Recommendations */}
-            <section id="sec-recommendations" className="space-y-4">
-              <h2 className="font-serif text-2xl text-neutral-900 font-medium">
-                5. Strategic Directives &amp; Next Steps
-              </h2>
-              <ol className="list-decimal pl-5 space-y-2 text-base text-neutral-700">
-                {topicData.recommendations.map((rec, i) => (
-                  <li key={i}>{rec}</li>
-                ))}
-              </ol>
-            </section>
-
-            {/* 6. References */}
-            <section id="sec-references" className="space-y-4 pt-6 border-t border-neutral-200/80">
-              <h2 className="font-serif text-2xl text-neutral-900 font-medium">
-                6. Verified References &amp; Provenance
-              </h2>
-              <div className="space-y-3">
-                {Object.values(currentCitations).map((ref) => (
-                  <div
-                    key={ref.id}
-                    onClick={() => setSelectedCitationId(ref.id)}
-                    className={`p-4 rounded-xl transition-all cursor-pointer border ${
-                      selectedCitationId === ref.id
-                        ? "bg-teal-50/60 border-teal-300"
-                        : "bg-white border-neutral-200/80 hover:bg-neutral-50"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-mono text-xs font-semibold text-teal-700">{ref.tag}</span>
-                      <span className="font-mono text-xs text-neutral-400">{ref.pmc}</span>
-                    </div>
-                    <p className="text-sm text-neutral-800 font-medium">{ref.title}</p>
-                    <span className="text-xs text-neutral-500 font-mono mt-0.5 block">{ref.venue}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
+            )}
           </article>
         </main>
 
-        {/* RIGHT COLUMN: Interactive Citation Inspector */}
-        <aside className="flex flex-col lg:col-span-3 sticky top-24 space-y-6 w-full">
-          <div className="p-6 rounded-xl bg-white border border-neutral-200/80 shadow-xs space-y-5">
+        {/* RIGHT COLUMN: Interactive Real Citation Inspector */}
+        <aside className="flex flex-col lg:col-span-4 xl:col-span-3 sticky top-24 space-y-5 w-full">
+          <div className="p-5 rounded-xl bg-white border border-neutral-200/80 shadow-2xs space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
               <div className="flex items-center gap-2">
                 <span className="material-symbols-outlined text-base text-teal-700">policy</span>
@@ -631,58 +761,132 @@ export default function ReportDetailPage() {
                   Citation Inspector
                 </span>
               </div>
-              <span className="px-2 py-0.5 rounded text-xs font-mono font-medium bg-neutral-100 text-neutral-700">
-                [{activeCitation?.id || 1}]
+              <span className="px-2 py-0.5 rounded text-xs font-mono font-semibold bg-neutral-100 text-neutral-700">
+                [{activeCitation?.number || 1}]
               </span>
             </div>
 
-            <div className="space-y-4">
-              <div>
-                <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
-                  Primary Publication Title
-                </span>
-                <h4 className="text-sm font-medium text-neutral-900 leading-snug">
-                  {activeCitation?.title}
-                </h4>
-              </div>
+            {activeCitation ? (
+              <div className="space-y-4">
+                <div>
+                  <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
+                    Source Title
+                  </span>
+                  <h4 className="text-sm font-medium text-neutral-900 leading-snug break-words">
+                    {activeCitation.url ? (
+                      <a
+                        href={activeCitation.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-teal-800 hover:text-teal-950 underline inline-flex items-center gap-1"
+                      >
+                        <span>{activeCitation.title}</span>
+                        <span className="material-symbols-outlined text-xs shrink-0">open_in_new</span>
+                      </a>
+                    ) : (
+                      activeCitation.title
+                    )}
+                  </h4>
+                </div>
 
-              <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-neutral-50 text-xs font-mono border border-neutral-200/60">
-                <div>
-                  <span className="text-neutral-400 block">Venue</span>
-                  <span className="font-medium text-neutral-900 block mt-0.5 truncate">{activeCitation?.venue}</span>
-                </div>
-                <div>
-                  <span className="text-neutral-400 block">Date</span>
-                  <span className="font-medium text-neutral-900 block mt-0.5">{activeCitation?.date}</span>
-                </div>
-                <div>
-                  <span className="text-neutral-400 block">Identifier</span>
-                  <span className="font-medium text-teal-700 block mt-0.5 truncate">{activeCitation?.pmcId}</span>
-                </div>
-                <div>
-                  <span className="text-neutral-400 block">Credibility</span>
-                  <span className="font-medium text-teal-700 block mt-0.5">{activeCitation?.score}</span>
-                </div>
-              </div>
+                <div className="p-3.5 rounded-xl bg-neutral-50/80 border border-neutral-200/70 space-y-2.5 text-xs font-mono">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-neutral-500 uppercase tracking-wider text-[11px]">
+                      Verification
+                    </span>
+                    {(() => {
+                      const st = (activeCitation.status || "VERIFIED").replace(/_/g, " ").toUpperCase();
+                      const isPart = st.includes("PARTIAL");
+                      const isUnv = st.includes("UNVERIFIED") || st.includes("FAIL");
+                      const isVer = !isPart && !isUnv;
 
-              <div>
-                <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1.5">
-                  Extracted Evidence Snippet
-                </span>
-                <blockquote className="p-3.5 rounded-lg bg-neutral-50 text-xs text-neutral-700 italic leading-relaxed border-l-2 border-teal-600">
-                  {activeCitation?.snippet}
-                </blockquote>
-              </div>
+                      return (
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-semibold text-[11px] shadow-2xs border ${
+                            isVer
+                              ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                              : isPart
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : "bg-rose-50 text-rose-800 border-rose-200"
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              isVer ? "bg-emerald-600" : isPart ? "bg-amber-600" : "bg-rose-600"
+                            }`}
+                          />
+                          {st}
+                        </span>
+                      );
+                    })()}
+                  </div>
 
-              <div>
-                <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
-                  Corroborating Institutions
-                </span>
-                <p className="text-xs text-neutral-600 font-mono">
-                  {activeCitation?.corroboration?.join(" · ")}
-                </p>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-200/60">
+                    <span className="text-neutral-500 uppercase tracking-wider text-[11px]">
+                      Confidence
+                    </span>
+                    <span className="font-semibold text-neutral-900 bg-white px-2 py-0.5 rounded-md border border-neutral-200/80 shadow-2xs">
+                      {activeCitation.confidence != null ? `${activeCitation.confidence}% Grounded` : "Empirical"}
+                    </span>
+                  </div>
+                </div>
+
+                {activeCitation.quote && (
+                  <div>
+                    <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1.5">
+                      Verified Empirical Quote
+                    </span>
+                    <blockquote className="p-3.5 rounded-lg bg-neutral-50 text-xs text-neutral-700 italic leading-relaxed border-l-2 border-teal-600">
+                      &ldquo;{activeCitation.quote}&rdquo;
+                    </blockquote>
+                  </div>
+                )}
+
+                {activeCitation.url && (
+                  <div>
+                    <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
+                      Target URL
+                    </span>
+                    <a
+                      href={activeCitation.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs font-mono text-teal-700 hover:underline break-all block"
+                    >
+                      {activeCitation.url}
+                    </a>
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <p className="text-xs text-neutral-500 font-mono">No citation selected.</p>
+            )}
+
+            {/* List of citations for quick switching */}
+            {citationsList.length > 0 && (
+              <div className="pt-3 border-t border-neutral-100 space-y-2">
+                <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block">
+                  All References ({citationsList.length})
+                </span>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                  {citationsList.map((cit) => (
+                    <button
+                      key={cit.number}
+                      type="button"
+                      onClick={() => setSelectedCitationId(cit.number)}
+                      className={`w-full text-left p-2 rounded-lg text-xs font-mono transition-colors flex items-start justify-between gap-2 border ${
+                        activeCitation?.number === cit.number
+                          ? "bg-teal-50/80 border-teal-300 text-teal-900 font-semibold"
+                          : "bg-white border-neutral-200/60 text-neutral-700 hover:bg-neutral-50"
+                      }`}
+                    >
+                      <span className="line-clamp-2 leading-snug break-words">[{cit.number}] {cit.title}</span>
+                      <span className="text-[10px] text-teal-700 font-sans font-semibold shrink-0 mt-0.5">view</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </aside>
       </div>

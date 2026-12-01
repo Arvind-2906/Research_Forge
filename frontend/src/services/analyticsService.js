@@ -1,33 +1,40 @@
 import { api } from "../lib/api/client";
 
 export const analyticsService = {
-  async getOverview() {
-    const res = await api.get("/analytics/overview");
+  async getOverview(workspaceId) {
+    const url = workspaceId ? `/analytics/overview?workspaceId=${encodeURIComponent(workspaceId)}` : "/analytics/overview";
+    const res = await api.get(url);
     return res.data;
   },
 
-  async getUsage(timeRange = "30d") {
-    const res = await api.get(`/analytics/usage?range=${timeRange}`);
+  async getUsage(timeRange = "30d", workspaceId) {
+    const params = new URLSearchParams({ range: timeRange });
+    if (workspaceId) params.append("workspaceId", workspaceId);
+    const res = await api.get(`/analytics/usage?${params.toString()}`);
     return res.data;
   },
 
-  async getRuns() {
-    const res = await api.get("/analytics/runs");
+  async getRuns(workspaceId) {
+    const url = workspaceId ? `/analytics/runs?workspaceId=${encodeURIComponent(workspaceId)}` : "/analytics/runs";
+    const res = await api.get(url);
     return res.data;
   },
 
-  async getAgents() {
-    const res = await api.get("/analytics/agents");
+  async getAgents(workspaceId) {
+    const url = workspaceId ? `/analytics/agents?workspaceId=${encodeURIComponent(workspaceId)}` : "/analytics/agents";
+    const res = await api.get(url);
     return res.data;
   },
 
-  async getModels() {
-    const res = await api.get("/analytics/models");
+  async getModels(workspaceId) {
+    const url = workspaceId ? `/analytics/models?workspaceId=${encodeURIComponent(workspaceId)}` : "/analytics/models";
+    const res = await api.get(url);
     return res.data;
   },
 
-  async getMcp() {
-    const res = await api.get("/analytics/mcp");
+  async getMcp(workspaceId) {
+    const url = workspaceId ? `/analytics/mcp?workspaceId=${encodeURIComponent(workspaceId)}` : "/analytics/mcp";
+    const res = await api.get(url);
     return res.data;
   },
 };

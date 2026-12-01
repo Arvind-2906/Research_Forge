@@ -70,12 +70,13 @@ export class KnowledgeGraphService {
    * Lists nodes in a workspace
    */
   static async listNodes(userId, workspaceId, query) {
-    await this.validateWorkspaceAccess(workspaceId, userId);
+    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+    const targetWorkspaceId = ws.id;
 
     const { page, limit, skip, sortBy, sortOrder } = getPaginationParams(query);
 
     const where = {
-      workspaceId,
+      workspaceId: targetWorkspaceId,
       ...(query.type ? { type: query.type } : {}),
       ...(query.search
         ? {
