@@ -4,6 +4,7 @@ import { getPaginationParams, formatPaginatedResponse } from "../utils/paginatio
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
 import { WorkspaceService } from "./workspaceService.js";
+import { KnowledgeGraphService } from "./knowledgeGraphService.js";
 
 export class ResearchService {
   /**
@@ -88,13 +89,30 @@ export class ResearchService {
       throw new AppError("Access denied to create runs in this project", 403, "PROJECT_FORBIDDEN");
     }
 
+    const attachedDocIds = Array.isArray(data.documentIds)
+      ? data.documentIds.filter((id) => typeof id === "string" && id.trim().length > 0)
+      : [];
+
+    const attachedDocs =
+      attachedDocIds.length > 0
+        ? await prisma.documentAsset.findMany({
+          where: {
+            id: { in: attachedDocIds },
+            workspaceId: ws.id,
+          },
+        })
+        : [];
+
     const run = await prisma.$transaction(async (tx) => {
       const created = await tx.researchRun.create({
         data: {
           projectId: projectId,
           question: data.question,
           status: "RUNNING",
-          configuration: data.configuration || {},
+          configuration: {
+            ...(data.configuration || {}),
+            ...(attachedDocs.length > 0 ? { hasAttachedDocuments: true, attachedDocumentCount: attachedDocs.length } : {}),
+          },
           requestedById: userId,
         },
         include: {
@@ -103,6 +121,41 @@ export class ResearchService {
           },
         },
       });
+
+      if (attachedDocs.length > 0) {
+        await tx.documentAsset.updateMany({
+          where: { id: { in: attachedDocs.map((d) => d.id) } },
+          data: {
+            runId: created.id,
+            projectId: projectId,
+          },
+        });
+
+        for (const doc of attachedDocs) {
+          const docMeta = doc.metadata && typeof doc.metadata === "object" ? doc.metadata : {};
+          if (docMeta.sourceId) {
+            await tx.researchRunSource.upsert({
+              where: {
+                runId_sourceId: {
+                  runId: created.id,
+                  sourceId: docMeta.sourceId,
+                },
+              },
+              update: {
+                snapshotId: docMeta.snapshotId || null,
+                discoveryMethod: "DOCUMENT_UPLOAD",
+              },
+              create: {
+                runId: created.id,
+                sourceId: docMeta.sourceId,
+                snapshotId: docMeta.snapshotId || null,
+                discoveryMethod: "DOCUMENT_UPLOAD",
+                relevanceScore: 1.0,
+              },
+            });
+          }
+        }
+      }
 
       // Create initial audit events
       await tx.researchEvent.create({
@@ -184,6 +237,84 @@ export class ResearchService {
 
       return created;
     });
+
+    // ONLY when documents were attached at formulation: connect TOPIC -> SOURCE in Knowledge Graph before execution
+    if (attachedDocs.length > 0) {
+      try {
+        const topicName = (run.question || "Research Topic").slice(0, 120);
+        let topicNode = await prisma.knowledgeNode.findFirst({
+          where: {
+            workspaceId: ws.id,
+            type: "TOPIC",
+            OR: [
+              { metadata: { path: ["runId"], equals: run.id } },
+              { name: { equals: topicName, mode: "insensitive" } },
+            ],
+          },
+        });
+        if (!topicNode) {
+          topicNode = await prisma.knowledgeNode.create({
+            data: {
+              workspaceId: ws.id,
+              name: topicName,
+              type: "TOPIC",
+              description: run.question,
+              metadata: { runId: run.id, projectId },
+            },
+          });
+        }
+
+        for (const doc of attachedDocs) {
+          const docMeta = doc.metadata && typeof doc.metadata === "object" ? doc.metadata : {};
+          let srcNode = await prisma.knowledgeNode.findFirst({
+            where: {
+              workspaceId: ws.id,
+              type: "SOURCE",
+              OR: [
+                { metadata: { path: ["documentId"], equals: doc.id } },
+                { name: { equals: (doc.originalName || doc.fileName || "").slice(0, 120), mode: "insensitive" } },
+              ],
+            },
+          });
+          if (!srcNode) {
+            srcNode = await prisma.knowledgeNode.create({
+              data: {
+                workspaceId: ws.id,
+                name: (doc.originalName || doc.fileName || "Uploaded Document").slice(0, 120),
+                type: "SOURCE",
+                description: `Uploaded Document (${docMeta.totalChunks || 0} vector chunks indexed)`,
+                metadata: {
+                  documentId: doc.id,
+                  sourceId: docMeta.sourceId,
+                  runId: run.id,
+                },
+              },
+            });
+          }
+
+          await prisma.knowledgeEdge.upsert({
+            where: {
+              sourceNodeId_targetNodeId_relationship: {
+                sourceNodeId: topicNode.id,
+                targetNodeId: srcNode.id,
+                relationship: "REFERENCES",
+              },
+            },
+            update: {},
+            create: {
+              sourceNodeId: topicNode.id,
+              targetNodeId: srcNode.id,
+              relationship: "REFERENCES",
+              description: "Document attached at research formulation",
+            },
+          });
+
+          await KnowledgeGraphService.linkSourceNodeToRelatedNodes(ws.id, srcNode, run.question);
+        }
+      } catch (kgErr) {
+        logger.debug(`[ResearchService] Non-fatal attached-doc KG link: ${kgErr.message}`);
+      }
+    }
 
     // Asynchronously dispatch execution to Python AI Engine
     AIEngineClient.post("/api/v1/research/execute", {
@@ -322,7 +453,7 @@ export class ResearchService {
    * Starts or triggers execution of a run (idempotent)
    */
   static async startRun(runId, userId) {
-    const { run } = await this.validateRunAccess(runId, userId);
+    const { run, workspace } = await this.validateRunAccess(runId, userId);
 
     // Only block if already running AND has an active graph thread
     if ((run.status === "PLANNING" || run.status === "RUNNING") && run.graphThreadId) {
@@ -361,11 +492,20 @@ export class ResearchService {
       return r;
     });
 
+    const wsSettings =
+      workspace?.settings && typeof workspace.settings === "object" ? workspace.settings : {};
+    const mergedConfig = {
+      ...(run.configuration && typeof run.configuration === "object" ? run.configuration : {}),
+    };
+    if (!mergedConfig.contradictionGate && wsSettings.contradictionGate) {
+      mergedConfig.contradictionGate = wsSettings.contradictionGate;
+    }
+
     // Notify Python AI Engine asynchronously
     AIEngineClient.post("/api/v1/research/execute", {
       run_id: runId,
       user_id: userId,
-      config: run.configuration,
+      config: mergedConfig,
     }).catch((err) => {
       logger.warn(`[AI Engine] Notification for run ${runId} deferred/queued: ${err.message}`);
     });
@@ -415,9 +555,10 @@ export class ResearchService {
   /**
    * Resumes a paused run
    */
-  static async resumeRun(runId, userId) {
+  static async resumeRun(runId, userId, options = {}) {
     await this.validateRunAccess(runId, userId);
 
+    const notes = typeof options?.notes === "string" ? options.notes.trim() : "";
     const updated = await prisma.$transaction(async (tx) => {
       const r = await tx.researchRun.update({
         where: { id: runId },
@@ -437,14 +578,21 @@ export class ResearchService {
           runId,
           sequence: (lastEvent?.sequence || 0) + 1,
           eventType: "run.resumed",
-          message: "Research execution resumed.",
+          message: notes
+            ? `Research execution resumed with reviewer guidance: ${notes}`
+            : "Research execution resumed.",
+          payload: notes ? { notes } : undefined,
         },
       });
 
       return r;
     });
 
-    AIEngineClient.post(`/api/v1/research/${runId}/resume`).catch((err) => {
+    const aiPayload = notes || options?.action
+      ? { approved: true, notes, action: options.action || "proceed" }
+      : undefined;
+
+    AIEngineClient.post(`/api/v1/research/${runId}/resume`, aiPayload).catch((err) => {
       logger.warn(`[AI Engine] Resume call for run ${runId} deferred: ${err.message}`);
     });
 
@@ -643,7 +791,13 @@ export class ResearchService {
       return null;
     }
 
-    return report;
+    return {
+      ...report,
+      exports: (report.exports || []).map((ex) => ({
+        ...ex,
+        fileSize: ex.fileSize != null ? Number(ex.fileSize) : null,
+      })),
+    };
   }
 
   /**

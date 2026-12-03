@@ -40,13 +40,19 @@ class ResearchGapAnalysisAgent:
         current_iteration: int = 1,
         max_iterations: int = 2,
         coverage_assessment: Optional[Dict[str, Any]] = None,
+        sources_count: int = 0,
+        target_confidence: float = 0.85,
+        executed_queries: Optional[List[str]] = None,
     ) -> GapAnalysisOutput:
-        """Determines if the research is complete or requires another loop."""
-        logger.info(f"[GapAnalysisAgent] Analyzing gaps for run {run_id} (iteration {current_iteration}/{max_iterations})")
+        """Determines if the research is complete or requires another loop based on confidence and coverage."""
+        # Hard cap at 2 passes maximum to guarantee bounded token & latency budget
+        max_iterations = min(2, max(1, int(max_iterations or 2)))
+        current_iteration = max(1, int(current_iteration or 1))
+        logger.info(f"[GapAnalysisAgent] Analyzing gaps for run {run_id} (pass {current_iteration}/{max_iterations})")
 
         # Hard stop if we reached max iterations
         if current_iteration >= max_iterations:
-            logger.info(f"[GapAnalysisAgent] Max iterations ({max_iterations}) reached. Proceeding to synthesis.")
+            logger.info(f"[GapAnalysisAgent] Max passes ({max_iterations}) reached. Proceeding to synthesis.")
             return GapAnalysisOutput(
                 needs_more_research=False,
                 current_iteration=current_iteration,
@@ -61,7 +67,7 @@ class ResearchGapAnalysisAgent:
         unanswered_questions = []
 
         if coverage_assessment:
-            coverage_score = coverage_assessment.get("coverage_score", 1.0)
+            coverage_score = float(coverage_assessment.get("coverage_score", 1.0))
             missing_aspects = coverage_assessment.get("missing_aspects", [])
             evals = coverage_assessment.get("evaluations", [])
             for e in evals:
@@ -73,9 +79,30 @@ class ResearchGapAnalysisAgent:
                         "current_findings": e.get("grounded_summary", "")[:150],
                     })
 
-        # If coverage is already 85%+ with no major missing aspects, no follow-up loop needed
-        if coverage_assessment and coverage_score >= 0.85 and not missing_aspects and not unanswered_questions:
-            logger.info(f"[GapAnalysisAgent] High coverage score ({coverage_score*100:.1f}%) with 0 gaps. Proceeding to synthesis.")
+        # Compute current empirical confidence score using the same calibrated formula as ReportGenerationAgent
+        total_claims = len(verified_claims)
+        verified_count = sum(
+            1 for c in verified_claims if c.get("status") in ("VERIFIED", "PARTIALLY_VERIFIED")
+        )
+        claim_ratio = (verified_count / total_claims) if total_claims > 0 else 0.0
+        src_factor = min(1.0, max(sources_count, len({c.get("source_url") for c in verified_claims if c.get("source_url")})) / 4.0)
+        empirical_confidence = round(
+            min(0.99, max(0.0, 0.40 * claim_ratio + 0.45 * coverage_score + 0.15 * src_factor)),
+            3,
+        )
+
+        # Early exit ONLY when BOTH empirical confidence and coverage meet target threshold (85%+) with 0 gaps
+        if (
+            coverage_assessment
+            and empirical_confidence >= target_confidence
+            and coverage_score >= target_confidence
+            and not missing_aspects
+            and not unanswered_questions
+        ):
+            logger.info(
+                f"[GapAnalysisAgent] Target threshold met (confidence={empirical_confidence*100:.1f}%, "
+                f"coverage={coverage_score*100:.1f}% >= {target_confidence*100:.0f}%). Proceeding to synthesis."
+            )
             return GapAnalysisOutput(
                 needs_more_research=False,
                 current_iteration=current_iteration,
@@ -84,7 +111,12 @@ class ResearchGapAnalysisAgent:
                 follow_up_queries=[],
             )
 
-        claims_summary = [c.get("claim_text") or c.get("claim", "") for c in verified_claims[:20]]
+        # Prioritize verified + most recent claims so Pass 2 findings are never truncated
+        prioritized_claims = [
+            c for c in verified_claims if c.get("status") in ("VERIFIED", "PARTIALLY_VERIFIED")
+        ] + [c for c in verified_claims if c.get("status") not in ("VERIFIED", "PARTIALLY_VERIFIED")]
+        claims_summary = [c.get("claim_text") or c.get("claim", "") for c in prioritized_claims[:28]]
+        past_queries = [q.strip() for q in (executed_queries or []) if q and q.strip()]
 
         prompt = f"""
 You are the Research Gap Analysis Agent for ResearchForge.
@@ -93,10 +125,15 @@ Evaluate whether the verified evidence collected so far sufficiently answers the
 Research Question:
 "{research_query}"
 
-Current Empirical Coverage:
-- Coverage Score: {coverage_score * 100:.1f}%
+Current Empirical Metrics:
+- Empirical Confidence: {empirical_confidence * 100:.1f}% (Desired Target: >= {target_confidence * 100:.0f}%)
+- Coverage Score: {coverage_score * 100:.1f}% (Desired Target: >= {target_confidence * 100:.0f}%)
+- Verified Claims: {verified_count}/{total_claims}
 - Identified Missing Aspects: {missing_aspects}
 - Sub-Questions Needing Evidence: {unanswered_questions}
+
+Already-Executed Search Queries (DO NOT repeat these):
+{past_queries}
 
 Target Dimensions:
 {dimensions}
@@ -106,8 +143,9 @@ Sample Verified Claims Collected So Far:
 
 Determine:
 1. Is the objective satisfactorily answered with strong evidence? (Mark objective_satisfied=True ONLY if all core dimensions are supported).
-2. If NOT, identify up to 3 critical missing information gaps and formulate 2-3 precise, high-yield search queries to fill them.
-   - Use exact proper nouns, entity names, or official terms.
+2. If NOT, identify up to 3 critical missing information gaps and formulate 2-3 NEW, distinct search queries to fill them.
+   - DO NOT repeat or paraphrase queries listed under Already-Executed Search Queries.
+   - Use exact proper nouns, entity names, or official terms targeting the specific missing facts.
    - Target primary authoritative domains (e.g. Liquipedia, standings, arXiv, GitHub, EUR-Lex) if relevant.
    - Avoid generic overview queries.
 """
@@ -128,7 +166,12 @@ Determine:
             queries = [f"{research_query} {aspect}" for aspect in fallback_items[:3]]
 
         needs_more = (
-            (not parsed.objective_satisfied or coverage_score < 0.85 or len(unanswered_questions) > 0)
+            (
+                not parsed.objective_satisfied
+                or empirical_confidence < target_confidence
+                or coverage_score < target_confidence
+                or len(unanswered_questions) > 0
+            )
             and len(queries) > 0
             and current_iteration < max_iterations
         )
@@ -137,11 +180,17 @@ Determine:
             await event_repository.create_event(
                 run_id=run_id,
                 event_type="GAP_ANALYSIS_COMPLETED",
-                message=f"Gap analysis completed. Needs more research: {needs_more} (iteration {current_iteration}/{max_iterations}, coverage: {coverage_score*100:.1f}%)",
+                message=(
+                    f"Gap analysis completed. Needs more research: {needs_more} "
+                    f"(iteration {current_iteration}/{max_iterations}, "
+                    f"confidence: {empirical_confidence*100:.1f}%, coverage: {coverage_score*100:.1f}%)"
+                ),
                 agent_name="GapAnalysisAgent",
                 payload={
                     "needs_more": needs_more,
                     "iteration": current_iteration,
+                    "empirical_confidence": empirical_confidence,
+                    "target_confidence": target_confidence,
                     "coverage_score": coverage_score,
                     "gaps": gaps,
                     "queries": queries,

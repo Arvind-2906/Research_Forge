@@ -11,6 +11,11 @@ export const workspaceService = {
     return res.data;
   },
 
+  async getModelCatalog() {
+    const res = await api.get("/workspaces/models");
+    return res.data;
+  },
+
   async create(data) {
     const res = await api.post("/workspaces", data);
     return res.data;

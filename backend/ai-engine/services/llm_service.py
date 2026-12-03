@@ -5,7 +5,8 @@ structured output parsing, and error handling.
 """
 
 import time
-from typing import Type, TypeVar, Optional, Any, Union, List
+from contextvars import ContextVar
+from typing import Type, TypeVar, Optional, Any, Union, List, Dict
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
@@ -15,6 +16,10 @@ from utils.logger import logger
 from utils.security import sanitize_prompt_input
 
 T = TypeVar("T")
+
+_run_model_overrides: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
+    "run_model_overrides", default=None
+)
 
 
 class LLMServiceError(Exception):
@@ -28,18 +33,41 @@ class LLMService:
     def __init__(self):
         self.settings = get_settings()
 
+    def set_run_overrides(self, overrides: Optional[Dict[str, Any]]):
+        """Sets per-async-task model routing overrides and returns a reset token."""
+        return _run_model_overrides.set(overrides)
+
+    def reset_run_overrides(self, token: Any) -> None:
+        """Restores prior model routing overrides."""
+        _run_model_overrides.reset(token)
+
     def resolve_model_name(self, role: Union[ModelRole, str]) -> str:
-        """Resolves the model name based on requested role or returns explicit model name."""
+        """Resolves the model name based on workspace/run overrides, role defaults, or explicit model ID."""
         if isinstance(role, ModelRole):
             role_val = role.value
         else:
             role_val = str(role).lower()
 
+        overrides = _run_model_overrides.get() or {}
+
         if role_val in (ModelRole.PRIMARY.value, ModelRole.REASONING.value):
-            return self.settings.PRIMARY_REASONING_MODEL
-        elif role_val in (ModelRole.LIGHTWEIGHT.value, ModelRole.EXTRACTION.value):
+            return overrides.get("synthesis_model") or self.settings.PRIMARY_REASONING_MODEL
+        elif role_val == ModelRole.EXTRACTION.value:
+            return overrides.get("extraction_model") or self.settings.LIGHTWEIGHT_TASK_MODEL
+        elif role_val == ModelRole.LIGHTWEIGHT.value:
+            return overrides.get("verification_model") or self.settings.LIGHTWEIGHT_TASK_MODEL
+        return str(role)
+
+    def _get_failover_model(self, failed_model: str) -> Optional[str]:
+        """Returns a fallback Groq model when automatic failover is enabled."""
+        overrides = _run_model_overrides.get() or {}
+        if overrides.get("failover_enabled") is False:
+            return None
+        if failed_model != self.settings.LIGHTWEIGHT_TASK_MODEL:
             return self.settings.LIGHTWEIGHT_TASK_MODEL
-        return role_val
+        if failed_model != self.settings.PRIMARY_REASONING_MODEL:
+            return self.settings.PRIMARY_REASONING_MODEL
+        return "llama-3.3-70b-versatile" if failed_model != "llama-3.3-70b-versatile" else None
 
     def get_client(
         self,
@@ -144,6 +172,27 @@ class LLMService:
                 raw_response=response,
             )
         except Exception as e:
+            fallback_model = self._get_failover_model(model_name)
+            if fallback_model:
+                logger.warning(f"[LLM Failover] {model_name} failed ({e}); failing over to {fallback_model}")
+                try:
+                    fb_client = self.get_client(role=fallback_model, temperature=temperature, max_retries=max_retries, timeout=timeout)
+                    fb_start = time.perf_counter()
+                    fb_resp = await fb_client.ainvoke(formatted_msgs)
+                    fb_latency = (time.perf_counter() - fb_start) * 1000.0
+                    fb_usage = self._extract_usage(fb_resp, fallback_model)
+                    fb_content = fb_resp.content if isinstance(fb_resp.content, str) else str(fb_resp.content)
+                    fb_finish = getattr(fb_resp, "response_metadata", {}).get("finish_reason")
+                    return LLMResult(
+                        content=fb_content,
+                        model=fallback_model,
+                        usage=fb_usage,
+                        latency_ms=round(fb_latency, 2),
+                        finish_reason=fb_finish,
+                        raw_response=fb_resp,
+                    )
+                except Exception as fb_err:
+                    logger.error(f"[LLM Failover Error] {fallback_model} also failed: {fb_err}")
             latency_ms = (time.perf_counter() - start_time) * 1000.0
             logger.error(f"[LLM Error] Model: {model_name} | Latency: {latency_ms:.1f}ms | Error: {e}")
             raise LLMServiceError(f"LLM invocation failed: {e}") from e
@@ -195,6 +244,29 @@ class LLMService:
                 finish_reason=finish_reason,
             )
         except Exception as e:
+            fallback_model = self._get_failover_model(model_name)
+            if fallback_model:
+                logger.warning(f"[LLM Structured Failover] {model_name} failed ({e}); failing over to {fallback_model}")
+                try:
+                    fb_client = self.get_client(role=fallback_model, temperature=temperature, max_retries=max_retries, timeout=timeout)
+                    fb_structured = fb_client.with_structured_output(schema, method="json_schema", include_raw=True)
+                    fb_start = time.perf_counter()
+                    fb_res = await fb_structured.ainvoke(formatted_msgs)
+                    fb_latency = (time.perf_counter() - fb_start) * 1000.0
+                    fb_raw = fb_res.get("raw")
+                    fb_parsed = fb_res.get("parsed")
+                    if fb_parsed is not None and not fb_res.get("parsing_error"):
+                        fb_usage = self._extract_usage(fb_raw, fallback_model)
+                        fb_finish = getattr(fb_raw, "response_metadata", {}).get("finish_reason")
+                        return LLMStructuredResult(
+                            parsed=fb_parsed,
+                            model=fallback_model,
+                            usage=fb_usage,
+                            latency_ms=round(fb_latency, 2),
+                            finish_reason=fb_finish,
+                        )
+                except Exception as fb_err:
+                    logger.error(f"[LLM Structured Failover Error] {fallback_model} also failed: {fb_err}")
             latency_ms = (time.perf_counter() - start_time) * 1000.0
             logger.error(f"[LLM Structured Error] Model: {model_name} | Schema: {schema.__name__} | Latency: {latency_ms:.1f}ms | Error: {e}")
             raise LLMServiceError(f"Structured LLM invocation failed: {e}") from e

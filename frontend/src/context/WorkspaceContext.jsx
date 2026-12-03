@@ -69,12 +69,26 @@ export function WorkspaceProvider({ children }) {
     }
   };
 
+  const updateWorkspace = async (workspaceId, data) => {
+    const updated = await workspaceService.update(workspaceId, data);
+    if (updated?.id) {
+      setWorkspaces((prev) =>
+        prev.map((w) => (w.id === updated.id ? { ...w, ...updated } : w))
+      );
+      setCurrentWorkspace((prev) =>
+        prev?.id === updated.id ? { ...prev, ...updated } : prev
+      );
+    }
+    return updated;
+  };
+
   return (
     <WorkspaceContext.Provider
       value={{
         workspaces,
         currentWorkspace,
         selectWorkspace,
+        updateWorkspace,
         refreshWorkspaces,
         loading,
       }}

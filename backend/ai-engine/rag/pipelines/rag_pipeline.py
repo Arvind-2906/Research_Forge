@@ -72,7 +72,11 @@ class RAGPipeline:
 
         # Link to run if provided
         if run_id:
-            await source_repository.link_run_source(run_id=run_id, source_id=source_id)
+            await source_repository.link_source_to_run(
+                run_id=run_id,
+                source_id=source_id,
+                discovery_method="DOCUMENT_UPLOAD",
+            )
 
         # 3. Create SourceSnapshot
         db_snapshot = await source_repository.create_snapshot(

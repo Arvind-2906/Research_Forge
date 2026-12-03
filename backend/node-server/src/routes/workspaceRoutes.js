@@ -7,9 +7,10 @@ const router = Router();
 
 router.use(requireAuth);
 
-// Workspace collection routes
+// Workspace collection & model catalog routes
 router.get("/", WorkspaceController.list);
 router.post("/", WorkspaceController.create);
+router.get("/models", WorkspaceController.getModels);
 
 // Individual workspace routes
 router.get("/:workspaceId", requireWorkspaceMember(), WorkspaceController.getById);

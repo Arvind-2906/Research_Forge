@@ -45,8 +45,8 @@ export const researchService = {
     return res.data;
   },
 
-  async resumeRun(runId) {
-    const res = await api.post(`/research/runs/${runId}/resume`);
+  async resumeRun(runId, payload = undefined) {
+    const res = await api.post(`/research/runs/${runId}/resume`, payload);
     return res.data;
   },
 

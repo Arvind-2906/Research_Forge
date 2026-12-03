@@ -7,6 +7,7 @@ const router = Router();
 router.use(requireAuth);
 
 router.post("/", DocumentController.create);
+router.post("/upload", DocumentController.upload);
 router.get("/", DocumentController.list);
 router.get("/:documentId", DocumentController.getById);
 router.delete("/:documentId", DocumentController.delete);

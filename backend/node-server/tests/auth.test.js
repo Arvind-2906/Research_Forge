@@ -7,6 +7,14 @@ import { requireAuth, requireInternalServiceAuth } from "../src/middleware/auth.
 import { requireWorkspaceMember } from "../src/middleware/workspaceAuth.js";
 import { errorHandler } from "../src/middleware/errorHandler.js";
 import { prisma } from "../src/services/prisma.js";
+import {
+  ACCESS_COOKIE_NAME,
+  REFRESH_COOKIE_NAME,
+  issueTokenPair,
+  signJwtToken,
+  verifyJwtToken,
+  computeSessionWindow,
+} from "../src/auth/tokens.js";
 
 test("Better Auth - /api/auth/get-session returns null for unauthenticated client", async () => {
   const server = app.listen(0);
@@ -209,6 +217,110 @@ test("Workspace authorization & RBAC - verifies membership and roles with live d
     server.close();
     // Cleanup created workspace and user
     await prisma.workspace.delete({ where: { id: workspace.id } });
+    await prisma.user.delete({ where: { id: user.id } });
+  }
+});
+
+test("Access & Refresh tokens - enforces 15m access, 2h idle, and 4h hard session cap", async () => {
+  const user = await prisma.user.create({
+    data: {
+      name: "Token Test User",
+      email: `token-test-${Date.now()}@example.com`,
+    },
+  });
+
+  const now = Date.now();
+  const activeSession = await prisma.session.create({
+    data: {
+      userId: user.id,
+      token: `tok_${Date.now()}_${Math.random()}`,
+      createdAt: new Date(now - 30 * 60 * 1000), // Created 30m ago
+      expiresAt: new Date(now + 90 * 60 * 1000), // 1.5h remaining idle
+    },
+  });
+
+  const expiredAbsSession = await prisma.session.create({
+    data: {
+      userId: user.id,
+      token: `tok_old_${Date.now()}_${Math.random()}`,
+      createdAt: new Date(now - 5 * 60 * 60 * 1000), // Created 5h ago (> 4h max!)
+      expiresAt: new Date(now + 60 * 60 * 1000),
+    },
+  });
+
+  const server = app.listen(0);
+  const port = server.address().port;
+
+  try {
+    // 1. Token pair issuance & verification
+    const pair = issueTokenPair({
+      user,
+      sessionId: activeSession.id,
+      sessionCreatedAt: activeSession.createdAt,
+    });
+    assert.ok(pair?.accessToken);
+    assert.ok(pair?.refreshToken);
+
+    const verifiedAccess = verifyJwtToken(pair.accessToken, "access");
+    assert.equal(verifiedAccess.valid, true);
+    assert.equal(verifiedAccess.payload.sub, user.id);
+
+    // 2. Access protected route with Bearer access token
+    const meRes = await fetch(`http://localhost:${port}/api/users/me`, {
+      headers: { Authorization: `Bearer ${pair.accessToken}` },
+    });
+    assert.equal(meRes.status, 200);
+
+    // 3. Expired access token returns 401 ACCESS_TOKEN_EXPIRED
+    const expiredAccess = signJwtToken(
+      { type: "access", sub: user.id, sid: activeSession.id, email: user.email },
+      -60
+    );
+    const expiredRes = await fetch(`http://localhost:${port}/api/users/me`, {
+      headers: { Cookie: `${ACCESS_COOKIE_NAME}=${expiredAccess.token}` },
+    });
+    assert.equal(expiredRes.status, 401);
+    const expiredBody = await expiredRes.json();
+    assert.equal(expiredBody.error.code, "ACCESS_TOKEN_EXPIRED");
+
+    // 4. Refresh endpoint rotates tokens while capping session at 4h from createdAt
+    const refreshRes = await fetch(`http://localhost:${port}/api/auth/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${REFRESH_COOKIE_NAME}=${pair.refreshToken}`,
+      },
+    });
+    assert.equal(refreshRes.status, 200);
+    const refreshData = await refreshRes.json();
+    assert.equal(refreshData.success, true);
+    assert.ok(refreshData.accessToken);
+    assert.equal(refreshData.maxSessionLifetimeHours, 4);
+
+    // 5. Session older than 4h cannot be refreshed and is purged
+    const oldRefresh = signJwtToken(
+      { type: "refresh", sub: user.id, sid: expiredAbsSession.id, jti: "old_jti" },
+      3600
+    );
+    const oldRefreshRes = await fetch(`http://localhost:${port}/api/auth/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${REFRESH_COOKIE_NAME}=${oldRefresh.token}`,
+      },
+    });
+    assert.equal(oldRefreshRes.status, 401);
+    const oldRefreshBody = await oldRefreshRes.json();
+    assert.equal(oldRefreshBody.error.code, "SESSION_EXPIRED");
+
+    const deletedCheck = await prisma.session.findUnique({ where: { id: expiredAbsSession.id } });
+    assert.equal(deletedCheck, null);
+
+    // 6. computeSessionWindow rejects >= 4 hours
+    assert.equal(computeSessionWindow(new Date(now - 4 * 60 * 60 * 1000), now).expired, true);
+  } finally {
+    server.close();
+    await prisma.session.deleteMany({ where: { userId: user.id } });
     await prisma.user.delete({ where: { id: user.id } });
   }
 });

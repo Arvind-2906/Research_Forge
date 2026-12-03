@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { reportService } from "../../../../services/reportService";
 import { researchService } from "../../../../services/researchService";
+import { formatResearchTimestamp } from "../../../../lib/utils/dateFormat";
 
 // Helper component to parse and render Markdown content cleanly
 function MarkdownRenderer({ content, citations, onSelectCitation }) {
@@ -410,47 +411,79 @@ export default function ReportDetailPage() {
       setLoading(true);
       setError(null);
 
+      let apiFailure = null;
+      const looksLikeRunId = reportId.startsWith("run_");
+
       try {
-        // 1. Fetch by reportId or runId directly from Report Service
-        const data = await reportService.getById(reportId);
-        if (data && (data.contentMarkdown || data.title)) {
-          setReport(data);
-          setLoading(false);
-          return;
+        if (!looksLikeRunId) {
+          // 1. Fetch by reportId directly from Report Service
+          try {
+            const data = await reportService.getById(reportId);
+            if (data && (data.contentMarkdown || data.title || data.executiveSummary)) {
+              setReport(data);
+              return;
+            }
+          } catch (err) {
+            if (err?.status !== 404) {
+              apiFailure = err;
+            }
+          }
         }
-      } catch (err) {
-        // Fallback: check by runId directly
+
+        // 2. Fetch by runId
         try {
           const runReport = await reportService.getByRunId(reportId);
-          if (runReport && (runReport.contentMarkdown || runReport.title)) {
+          if (runReport && (runReport.contentMarkdown || runReport.title || runReport.executiveSummary)) {
             setReport(runReport);
-            setLoading(false);
             return;
           }
-        } catch {}
-
-        // Fallback: check research run metadata
-        try {
-          const runData = await researchService.getRun(reportId);
-          if (runData) {
-            setReport({
-              id: runData.id,
-              title: runData.question || `Research Run #${reportId.slice(0, 8)}`,
-              status: runData.status,
-              contentMarkdown: `# Research Run: ${runData.question}\n\nStatus: ${runData.status}\n\n*This research run is in progress or processing report generation.*`,
-              metadata: {
-                confidence_score: runData.confidence || 0.85,
-                coverage_score: 1.0,
-                domain: runData.domain || "General",
-              },
-              citations: [],
-            });
-            setLoading(false);
-            return;
+        } catch (err) {
+          if (err?.status !== 404) {
+            apiFailure = apiFailure || err;
           }
-        } catch {}
+        }
 
-        setError("Unable to locate research dossier. Please verify the report ID or check run status.");
+        if (looksLikeRunId) {
+          try {
+            const data = await reportService.getById(reportId);
+            if (data && (data.contentMarkdown || data.title || data.executiveSummary)) {
+              setReport(data);
+              return;
+            }
+          } catch (err) {
+            if (err?.status !== 404) {
+              apiFailure = apiFailure || err;
+            }
+          }
+        }
+
+        // 3. Fallback: check research run metadata
+        const runData = await researchService.getRun(reportId);
+        if (runData) {
+          setReport({
+            id: runData.id,
+            runId: runData.id,
+            title: runData.question || `Research Run #${reportId.slice(0, 8)}`,
+            status: runData.status,
+            contentMarkdown: `# Research Run: ${runData.question}\n\nStatus: ${runData.status}\n\n*This research run has not finalized a dossier yet or is still processing report generation.*`,
+            metadata: {
+              confidence_score: runData.confidence || 0.85,
+              coverage_score: 1.0,
+              domain: runData.domain || "General",
+            },
+            citations: [],
+          });
+          return;
+        }
+
+        if (apiFailure) {
+          const statusNote = apiFailure.status ? ` (HTTP ${apiFailure.status})` : "";
+          setError(
+            `${apiFailure.message || "Unable to reach backend server to load this dossier."}${statusNote}`
+          );
+        } else {
+          setError(`Unable to locate research dossier for ID "${reportId}". Please verify the report ID or check run status.`);
+        }
       } finally {
         setLoading(false);
       }
@@ -492,7 +525,11 @@ export default function ReportDetailPage() {
     if (!report?.citations || !Array.isArray(report.citations)) return [];
     return report.citations.map((c, idx) => {
       let rawTitle = c.citationText || c.sourceUrl || `Citation #${idx + 1}`;
-      const url = c.sourceUrl || "";
+      const url =
+        c.sourceUrl ||
+        c.locator ||
+        c.evidence?.snapshot?.source?.url ||
+        "";
 
       // Clean up title if it contains redundant parenthesized or bracketed URL: "Title (https://...)" -> "Title"
       let cleanTitle = rawTitle;
@@ -532,23 +569,55 @@ export default function ReportDetailPage() {
   }, [citationsList, selectedCitationId]);
 
   const handleExport = async (format) => {
-    setExporting(true);
-    setExportNotice("");
-    try {
-      await reportService.createExport(report.id || reportId, format);
-      setExportNotice(`Exported ${format} successfully.`);
-      setTimeout(() => setExportNotice(""), 4000);
-    } catch {
-      // Direct client download fallback
+    const fmt = format === "MD" ? "MARKDOWN" : String(format || "PDF").toUpperCase();
+    const safeBase =
+      (report?.title || "research-report")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "") || "research-report";
+    const ext = fmt === "MARKDOWN" ? "md" : fmt.toLowerCase();
+    const downloadName = `${safeBase}.${ext}`;
+
+    const downloadLocalMarkdown = () => {
       const blob = new Blob([report?.contentMarkdown || ""], { type: "text/markdown" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${(report?.title || "research-report").toLowerCase().replace(/[^a-z0-9]+/g, "-")}.md`;
+      a.download = downloadName;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       URL.revokeObjectURL(url);
-      setExportNotice(`Downloaded Markdown file.`);
-      setTimeout(() => setExportNotice(""), 4000);
+      setExportNotice(`Downloaded ${downloadName}.`);
+    };
+
+    setExporting(true);
+    setExportNotice("");
+    try {
+      const exportRec = await reportService.createExport(report.id || reportId, fmt);
+      if (exportRec?.id && exportRec.status === "COMPLETED") {
+        await reportService.downloadExport(exportRec.id, downloadName);
+        setExportNotice(`Downloaded ${downloadName}.`);
+        setTimeout(() => setExportNotice(""), 4000);
+        return;
+      }
+
+      if (fmt === "MARKDOWN") {
+        downloadLocalMarkdown();
+        setTimeout(() => setExportNotice(""), 4000);
+        return;
+      }
+
+      throw new Error(
+        exportRec?.errorMessage || "Export generator did not produce a completed PDF file."
+      );
+    } catch (err) {
+      if (fmt === "MARKDOWN") {
+        downloadLocalMarkdown();
+      } else {
+        setExportNotice(err?.message || `Failed to export ${fmt}. Ensure AI Engine is running.`);
+      }
+      setTimeout(() => setExportNotice(""), 5000);
     } finally {
       setExporting(false);
     }
@@ -626,7 +695,7 @@ export default function ReportDetailPage() {
               {report.title || "Empirical Research Dossier"}
             </h1>
             <p className="text-xs sm:text-sm text-neutral-500 font-mono">
-              Published: {report.createdAt ? new Date(report.createdAt).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }) : "Recently"} · Status: <span className="text-teal-700 font-semibold">{report.status || "COMPLETED"}</span>
+              Published: {formatResearchTimestamp(report.createdAt || report.updatedAt)} · Status: <span className="text-teal-700 font-semibold">{report.status || "COMPLETED"}</span>
             </p>
           </div>
 
@@ -643,7 +712,7 @@ export default function ReportDetailPage() {
             <button
               type="button"
               disabled={exporting}
-              onClick={() => handleExport("MD")}
+              onClick={() => handleExport("MARKDOWN")}
               className="px-3.5 py-2 rounded-lg bg-white border border-neutral-200/80 text-xs font-mono font-medium text-neutral-700 hover:bg-neutral-50 hover:border-neutral-300 transition-all flex items-center gap-1.5 shadow-2xs"
             >
               <span className="material-symbols-outlined text-sm text-neutral-500">download</span>

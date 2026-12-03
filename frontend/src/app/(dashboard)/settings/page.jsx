@@ -1,51 +1,123 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useAuth } from "../../../context/AuthContext";
 import { useWorkspace } from "../../../context/WorkspaceContext";
+import { workspaceService } from "../../../services/workspaceService";
+
+const FALLBACK_CATALOG = {
+  providers: { groq: true, huggingface: true },
+  defaults: {
+    primary_model: "openai/gpt-oss-120b",
+    lightweight_model: "openai/gpt-oss-20b",
+    extraction_model: "openai/gpt-oss-20b",
+    embedding_model: "BAAI/bge-small-en-v1.5",
+    embedding_dimension: 384,
+  },
+  available_llm_models: [
+    { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (Groq Primary Reasoning)", provider: "Groq", tier: "primary" },
+    { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (Groq Fast & Structured)", provider: "Groq", tier: "lightweight" },
+    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile (Groq)", provider: "Groq", tier: "primary" },
+    { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant (Groq)", provider: "Groq", tier: "lightweight" },
+    { id: "qwen/qwen3-32b", label: "Qwen 3 32B (Groq Reasoning)", provider: "Groq", tier: "primary" },
+  ],
+  embedding_models: [
+    { id: "BAAI/bge-small-en-v1.5", label: "BAAI/bge-small-en-v1.5 (384-d pgvector)", provider: "Hugging Face / FastEmbed", dimension: 384 },
+  ],
+};
 
 export default function SettingsPage() {
   const { user } = useAuth();
   const { currentWorkspace, updateWorkspace } = useWorkspace();
 
   const [activeSection, setActiveSection] = useState("ai-preferences");
-  const [saveStatus, setSaveStatus] = useState("idle");
+  const [saveStatus, setSaveStatus] = useState("idle"); // idle | saving | saved | error
+  const [saveError, setSaveError] = useState("");
+  const [catalog, setCatalog] = useState(FALLBACK_CATALOG);
 
-  // Model settings
-  const [verifierModel, setVerifierModel] = useState("Claude 3.5 Sonnet (Anthropic)");
-  const [ingestionModel, setIngestionModel] = useState("GPT-4o (OpenAI Structured)");
-  const [synthesizerModel, setSynthesizerModel] = useState("Claude 3.5 Sonnet (Anthropic)");
+  // Model routing settings backed by real AI Engine defaults & workspace settings
+  const [verifierModel, setVerifierModel] = useState("openai/gpt-oss-20b");
+  const [ingestionModel, setIngestionModel] = useState("openai/gpt-oss-20b");
+  const [synthesizerModel, setSynthesizerModel] = useState("openai/gpt-oss-120b");
   const [failoverEnabled, setFailoverEnabled] = useState(true);
 
   // Epistemic defaults
-  const [consensusThreshold, setConsensusThreshold] = useState(98);
+  const [consensusThreshold, setConsensusThreshold] = useState(85);
   const [contradictionGate, setContradictionGate] = useState("autonomous");
 
   // Appearance
   const [selectedTheme, setSelectedTheme] = useState("light-editorial");
 
+  // Load live model catalog from backend AI Engine
+  useEffect(() => {
+    let active = true;
+    workspaceService
+      .getModelCatalog()
+      .then((data) => {
+        if (active && data?.defaults) {
+          setCatalog(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Hydrate saved workspace settings or active AI engine defaults
+  useEffect(() => {
+    const wsSettings = currentWorkspace?.settings || {};
+    const validIds = new Set((catalog.available_llm_models || []).map((m) => m.id));
+    const defPrimary = catalog.defaults?.primary_model || "openai/gpt-oss-120b";
+    const defLight = catalog.defaults?.lightweight_model || "openai/gpt-oss-20b";
+    const defExtract = catalog.defaults?.extraction_model || defLight;
+
+    setVerifierModel(validIds.has(wsSettings.verifierModel) ? wsSettings.verifierModel : defLight);
+    setIngestionModel(validIds.has(wsSettings.ingestionModel) ? wsSettings.ingestionModel : defExtract);
+    setSynthesizerModel(validIds.has(wsSettings.synthesizerModel) ? wsSettings.synthesizerModel : defPrimary);
+    setFailoverEnabled(wsSettings.failoverEnabled !== undefined ? Boolean(wsSettings.failoverEnabled) : true);
+    setConsensusThreshold(
+      typeof wsSettings.consensusThreshold === "number" ? wsSettings.consensusThreshold : 85
+    );
+    setContradictionGate(wsSettings.contradictionGate || "autonomous");
+    setSelectedTheme(
+      wsSettings.selectedTheme === "dark-obsidian" ? "dark-obsidian" : "light-editorial"
+    );
+  }, [currentWorkspace?.id, currentWorkspace?.settings, catalog]);
+
   const handleSave = async () => {
     setSaveStatus("saving");
+    setSaveError("");
     try {
-      if (currentWorkspace?.id) {
-        await updateWorkspace(currentWorkspace.id, {
-          settings: {
-            consensusThreshold,
-            contradictionGate,
-            verifierModel,
-            ingestionModel,
-            synthesizerModel,
-          },
-        });
+      if (!currentWorkspace?.id || currentWorkspace.id === "ws_default_01") {
+        throw new Error("Workspace settings are not ready yet. Please refresh and try again.");
       }
-    } catch (err) {
-      console.warn("Could not persist to server directly:", err);
-    }
-    setTimeout(() => {
+
+      await updateWorkspace(currentWorkspace.id, {
+        settings: {
+          ...(currentWorkspace?.settings || {}),
+          consensusThreshold,
+          contradictionGate,
+          verifierModel,
+          ingestionModel,
+          synthesizerModel,
+          failoverEnabled,
+          selectedTheme,
+        },
+      });
       setSaveStatus("saved");
       setTimeout(() => setSaveStatus("idle"), 2500);
-    }, 500);
+    } catch (err) {
+      console.warn("Could not persist workspace settings:", err);
+      setSaveError(err?.message || "Failed to persist workspace settings.");
+      setSaveStatus("error");
+      setTimeout(() => setSaveStatus("idle"), 3500);
+    }
   };
+
+  const modelOptions = catalog.available_llm_models || FALLBACK_CATALOG.available_llm_models;
+  const embeddingInfo =
+    catalog.embedding_models?.[0] || FALLBACK_CATALOG.embedding_models[0];
 
   return (
     <div className="flex flex-col gap-8 w-full max-w-5xl mx-auto">
@@ -62,11 +134,26 @@ export default function SettingsPage() {
 
         <button
           onClick={handleSave}
-          className="px-5 py-2.5 bg-[#121316] text-white rounded-xl text-xs font-semibold hover:bg-neutral-800 transition-all shadow-sm self-start sm:self-auto flex items-center gap-2"
+          disabled={saveStatus === "saving"}
+          className="px-5 py-2.5 bg-[#121316] text-white rounded-xl text-xs font-semibold hover:bg-neutral-800 transition-all shadow-sm self-start sm:self-auto flex items-center gap-2 disabled:opacity-60"
         >
-          <span>{saveStatus === "saving" ? "Saving..." : saveStatus === "saved" ? "Saved ✓" : "Save Changes"}</span>
+          <span>
+            {saveStatus === "saving"
+              ? "Saving..."
+              : saveStatus === "saved"
+              ? "Saved ✓"
+              : saveStatus === "error"
+              ? "Save Failed"
+              : "Save Changes"}
+          </span>
         </button>
       </div>
+
+      {saveError && (
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+          {saveError}
+        </div>
+      )}
 
       {/* Main Split Layout */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
@@ -76,7 +163,6 @@ export default function SettingsPage() {
             { id: "ai-preferences", label: "Model Orchestration", icon: "psychology" },
             { id: "epistemic-defaults", label: "Verification Defaults", icon: "verified" },
             { id: "appearance", label: "Appearance & Theme", icon: "palette" },
-            { id: "security", label: "Security & Sessions", icon: "lock" },
           ].map((item) => (
             <button
               key={item.id}
@@ -98,57 +184,123 @@ export default function SettingsPage() {
           {/* Section 1: AI Model Routing */}
           {activeSection === "ai-preferences" && (
             <section className="bg-white rounded-2xl border border-neutral-200/70 p-8 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-6">
-              <div>
-                <h2 className="font-title-sm text-lg font-semibold text-neutral-900">
-                  Model Routing & Orchestration
-                </h2>
-                <p className="text-xs text-neutral-500 mt-1 font-light">
-                  Assign foundation models to dedicated agent roles in the autonomous swarm.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="font-title-sm text-lg font-semibold text-neutral-900">
+                    Model Routing & Orchestration
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-1 font-light">
+                    Configure active Groq LLM models per ResearchForge agent role (defaults synced with AI Engine).
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border ${
+                      catalog.providers?.groq
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-neutral-100 text-neutral-500 border-neutral-200"
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${catalog.providers?.groq ? "bg-emerald-600" : "bg-neutral-400"}`} />
+                    Groq {catalog.providers?.groq ? "Active" : "Not Configured"}
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 flex flex-col gap-2">
-                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">FactVerifier</span>
-                  <label className="text-xs font-medium text-neutral-800">Verification Lead</label>
+                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">
+                    Verification &amp; Gaps
+                  </span>
+                  <label className="text-xs font-medium text-neutral-800">
+                    Verification, Contradiction &amp; Gap Agents
+                  </label>
                   <select
                     value={verifierModel}
                     onChange={(e) => setVerifierModel(e.target.value)}
                     className="w-full p-2 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:border-[#006972]"
                   >
-                    <option>Claude 3.5 Sonnet (Anthropic)</option>
-                    <option>o1-preview (OpenAI)</option>
-                    <option>Llama 3.1 405B (Enclave)</option>
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}{m.id === catalog.defaults?.lightweight_model ? " [Default]" : ""}
+                      </option>
+                    ))}
                   </select>
+                  <span className="text-[10px] font-mono text-neutral-400 truncate">
+                    Model ID: {verifierModel}
+                  </span>
                 </div>
 
                 <div className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 flex flex-col gap-2">
-                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">BioMed-Crawler</span>
-                  <label className="text-xs font-medium text-neutral-800">Extraction Lead</label>
+                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">
+                    Evidence Extraction
+                  </span>
+                  <label className="text-xs font-medium text-neutral-800">
+                    Claim &amp; Quote Extraction Lead
+                  </label>
                   <select
                     value={ingestionModel}
                     onChange={(e) => setIngestionModel(e.target.value)}
                     className="w-full p-2 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:border-[#006972]"
                   >
-                    <option>GPT-4o (OpenAI)</option>
-                    <option>Claude 3.5 Sonnet (Anthropic)</option>
-                    <option>Gemini 1.5 Pro (Google)</option>
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}{m.id === catalog.defaults?.extraction_model ? " [Default]" : ""}
+                      </option>
+                    ))}
                   </select>
+                  <span className="text-[10px] font-mono text-neutral-400 truncate">
+                    Model ID: {ingestionModel}
+                  </span>
                 </div>
 
                 <div className="p-4 rounded-xl bg-neutral-50 border border-neutral-200 flex flex-col gap-2">
-                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">Chief Synthesizer</span>
-                  <label className="text-xs font-medium text-neutral-800">Dossier Author</label>
+                  <span className="text-[11px] font-mono-meta text-[#006972] uppercase font-semibold">
+                    Chief Synthesizer
+                  </span>
+                  <label className="text-xs font-medium text-neutral-800">
+                    Planner, Coverage &amp; Dossier Author
+                  </label>
                   <select
                     value={synthesizerModel}
                     onChange={(e) => setSynthesizerModel(e.target.value)}
                     className="w-full p-2 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:border-[#006972]"
                   >
-                    <option>Claude 3.5 Sonnet (Anthropic)</option>
-                    <option>o1-preview (OpenAI)</option>
-                    <option>Mixtral 8x22B</option>
+                    {modelOptions.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}{m.id === catalog.defaults?.primary_model ? " [Default]" : ""}
+                      </option>
+                    ))}
                   </select>
+                  <span className="text-[10px] font-mono text-neutral-400 truncate">
+                    Model ID: {synthesizerModel}
+                  </span>
                 </div>
+              </div>
+
+              {/* Active Hugging Face Vector Embedding Model */}
+              <div className="p-4 rounded-xl bg-[#faf9f5] border border-neutral-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <span className="text-[11px] font-mono-meta text-neutral-500 uppercase tracking-wider block">
+                    Vector RAG &amp; Knowledge Graph Embeddings
+                  </span>
+                  <span className="text-xs font-semibold text-neutral-900">
+                    {embeddingInfo.label}
+                  </span>
+                  <span className="text-[11px] text-neutral-500 block font-light">
+                    Provider: {embeddingInfo.provider} · Strictly calibrated to {embeddingInfo.dimension}-dim pgvector schema
+                  </span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono border shrink-0 ${
+                    catalog.providers?.huggingface
+                      ? "bg-teal-50 text-teal-800 border-teal-200"
+                      : "bg-neutral-100 text-neutral-600 border-neutral-200"
+                  }`}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-teal-600" />
+                  HF {catalog.providers?.huggingface ? "Inference + FastEmbed" : "Local FastEmbed"}
+                </span>
               </div>
 
               {/* Failover */}
@@ -156,7 +308,7 @@ export default function SettingsPage() {
                 <div>
                   <span className="text-xs font-medium text-neutral-900 block">Automatic Endpoint Failover</span>
                   <span className="text-xs text-neutral-500 font-light">
-                    Pivot to secondary inference clusters if rate limits or 5xx anomalies occur.
+                    Pivot between primary (`{catalog.defaults?.primary_model}`) and lightweight (`{catalog.defaults?.lightweight_model}`) Groq models if rate limits or 5xx errors occur.
                   </span>
                 </div>
                 <input
@@ -177,28 +329,28 @@ export default function SettingsPage() {
                   Epistemic Verification Thresholds
                 </h2>
                 <p className="text-xs text-neutral-500 mt-1 font-light">
-                  Specify confidence thresholds and rules governing contradiction resolution.
+                  Specify confidence thresholds and rules governing Pass 2 follow-up iteration and contradiction resolution.
                 </p>
               </div>
 
               {/* Threshold Slider */}
               <div className="p-5 rounded-xl bg-neutral-50 flex flex-col gap-3">
                 <div className="flex justify-between items-center text-xs">
-                  <span className="font-semibold text-neutral-900">Minimum Consensus Threshold</span>
+                  <span className="font-semibold text-neutral-900">Minimum Consensus / Follow-Up Threshold</span>
                   <span className="font-mono-meta font-bold text-[#006972]">{consensusThreshold}%</span>
                 </div>
                 <input
                   type="range"
-                  min="80"
+                  min="75"
                   max="99"
                   value={consensusThreshold}
                   onChange={(e) => setConsensusThreshold(Number(e.target.value))}
                   className="w-full accent-[#006972] cursor-pointer"
                 />
                 <div className="flex justify-between text-[11px] text-neutral-400 font-mono-meta">
-                  <span>80% Exploratory</span>
-                  <span>90% Standard</span>
-                  <span>98% Clinical Strict</span>
+                  <span>75% Exploratory</span>
+                  <span>85% Standard Follow-Up</span>
+                  <span>95%+ Strict Consensus</span>
                 </div>
               </div>
 
@@ -248,11 +400,10 @@ export default function SettingsPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {[
                   { id: "light-editorial", title: "Light Editorial", desc: "Warm canvas with high-contrast serif typography." },
                   { id: "dark-obsidian", title: "Dark Obsidian", desc: "Deep slate charcoal for low-light laboratory monitors." },
-                  { id: "system", title: "System Automated", desc: "Mirrors your local operating system schedule." },
                 ].map((th) => (
                   <div
                     key={th.id}
@@ -269,37 +420,6 @@ export default function SettingsPage() {
                     </div>
                   </div>
                 ))}
-              </div>
-            </section>
-          )}
-
-          {/* Section 4: Security */}
-          {activeSection === "security" && (
-            <section className="bg-white rounded-2xl border border-neutral-200/70 p-8 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-6">
-              <div>
-                <h2 className="font-title-sm text-lg font-semibold text-neutral-900">Active Sessions & Security</h2>
-                <p className="text-xs text-neutral-500 mt-1 font-light">
-                  Cryptographic keys, active operational tokens, and connected workstations.
-                </p>
-              </div>
-
-              <div className="divide-y divide-neutral-100">
-                <div className="py-3 flex justify-between items-center text-xs">
-                  <div>
-                    <span className="font-medium text-neutral-900 block">Primary Workstation (Current)</span>
-                    <span className="text-neutral-400 text-[11px]">macOS Sonoma · Chrome 131</span>
-                  </div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-mono-meta uppercase font-semibold">
-                    Active
-                  </span>
-                </div>
-                <div className="py-3 flex justify-between items-center text-xs">
-                  <div>
-                    <span className="font-medium text-neutral-900 block">Python MCP Headless Worker</span>
-                    <span className="text-neutral-400 text-[11px]">Ubuntu CLI Daemon · Token: rf_live_d82f</span>
-                  </div>
-                  <button className="text-red-600 hover:underline text-xs font-medium">Revoke</button>
-                </div>
               </div>
             </section>
           )}

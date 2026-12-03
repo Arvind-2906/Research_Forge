@@ -18,6 +18,8 @@ router.post("/edges", KnowledgeGraphController.createEdge);
 router.delete("/edges/:edgeId", KnowledgeGraphController.deleteEdge);
 
 // Graph analysis & traversal
+router.get("/snapshot", KnowledgeGraphController.getSnapshot);
+router.post("/sync-completed", KnowledgeGraphController.syncCompleted);
 router.get("/neighborhood/:nodeId", KnowledgeGraphController.getNeighborhood);
 router.post("/search", KnowledgeGraphController.searchGraph);
 router.post("/populate-from-run/:runId", KnowledgeGraphController.populateFromRun);

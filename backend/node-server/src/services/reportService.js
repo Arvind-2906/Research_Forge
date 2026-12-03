@@ -1,4 +1,5 @@
 import fs from "fs";
+import path from "path";
 import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
@@ -93,7 +94,7 @@ export class ReportService {
   static async getReportById(reportId, userId) {
     const { report } = await this.validateReportAccess(reportId, userId);
 
-    return prisma.researchReport.findUnique({
+    const fullReport = await prisma.researchReport.findUnique({
       where: { id: report.id },
       include: {
         run: {
@@ -107,7 +108,16 @@ export class ReportService {
         citations: {
           include: {
             evidence: {
-              select: { id: true, supportingQuote: true, confidence: true },
+              select: {
+                id: true,
+                supportingQuote: true,
+                confidence: true,
+                snapshot: {
+                  select: {
+                    source: { select: { url: true, title: true } },
+                  },
+                },
+              },
             },
             claim: {
               select: { id: true, claim: true, status: true },
@@ -120,6 +130,15 @@ export class ReportService {
         },
       },
     });
+
+    if (!fullReport) return null;
+    return {
+      ...fullReport,
+      exports: (fullReport.exports || []).map((ex) => ({
+        ...ex,
+        fileSize: ex.fileSize != null ? Number(ex.fileSize) : null,
+      })),
+    };
   }
 
   /**
@@ -234,10 +253,11 @@ export class ReportService {
    * Generates or queues an export for a report (PDF, DOCX, MARKDOWN, HTML)
    */
   static async createExport(reportId, userId, format) {
-    await this.validateReportAccess(reportId, userId);
+    const { report } = await this.validateReportAccess(reportId, userId);
+    const resolvedReportId = report.id;
 
     const validFormats = ["PDF", "DOCX", "MARKDOWN", "HTML"];
-    const fmt = format.toUpperCase();
+    const fmt = format.toUpperCase() === "MD" ? "MARKDOWN" : format.toUpperCase();
     if (!validFormats.includes(fmt)) {
       throw new AppError(
         `Invalid export format. Allowed: ${validFormats.join(", ")}`,
@@ -247,9 +267,10 @@ export class ReportService {
     }
 
     // Attempt AI Engine export generation
+    let aiEngineError = null;
     try {
       const response = await AIEngineClient.post("/api/v1/reports/export", {
-        report_id: reportId,
+        report_id: resolvedReportId,
         format: fmt,
       });
 
@@ -257,36 +278,46 @@ export class ReportService {
         return response.data;
       }
     } catch (err) {
+      aiEngineError = err.message;
       logger.warn(`[ReportService] AI Engine export failed, fallback to pending Prisma record: ${err.message}`);
     }
 
+    const ext = fmt === "MARKDOWN" ? "md" : fmt.toLowerCase();
     // Fallback: create pending export record in Prisma
     const reportExport = await prisma.reportExport.create({
       data: {
-        reportId,
+        reportId: resolvedReportId,
         format: fmt,
         status: "PENDING",
-        fileName: `${reportId}.${fmt.toLowerCase()}`,
+        fileName: `${resolvedReportId}.${ext}`,
       },
     });
 
-    return reportExport;
+    return {
+      ...reportExport,
+      fileSize: reportExport.fileSize != null ? Number(reportExport.fileSize) : null,
+      ...(aiEngineError ? { errorMessage: aiEngineError } : {}),
+    };
   }
 
   /**
    * Retrieves all exports for a report
    */
   static async getReportExports(reportId, userId) {
-    await this.validateReportAccess(reportId, userId);
+    const { report } = await this.validateReportAccess(reportId, userId);
 
-    return prisma.reportExport.findMany({
-      where: { reportId },
+    const rows = await prisma.reportExport.findMany({
+      where: { reportId: report.id },
       orderBy: { createdAt: "desc" },
     });
+    return rows.map((ex) => ({
+      ...ex,
+      fileSize: ex.fileSize != null ? Number(ex.fileSize) : null,
+    }));
   }
 
   /**
-   * Retrieves export for download
+   * Retrieves export for download (local disk resolution or AI Engine stream proxy)
    */
   static async downloadExport(exportId, userId) {
     const exportRecord = await prisma.reportExport.findUnique({
@@ -321,22 +352,46 @@ export class ReportService {
       throw new AppError("Access denied to this export", 403, "EXPORT_FORBIDDEN");
     }
 
-    let filePath = exportRecord.storageKey;
-    if (!filePath || !fs.existsSync(filePath)) {
-      // Check if file exists in default AI engine export path
-      const candidatePath = `storage/exports/${exportRecord.fileName}`;
-      if (fs.existsSync(candidatePath)) {
-        filePath = candidatePath;
-      } else {
-        throw new AppError("Export file is not available on disk", 404, "EXPORT_FILE_MISSING");
-      }
+    const ext = exportRecord.format === "MARKDOWN" ? "md" : exportRecord.format.toLowerCase();
+    const fileName = exportRecord.fileName || `report.${ext}`;
+
+    const candidatePaths = [
+      exportRecord.storageKey,
+      exportRecord.storageKey ? path.resolve(process.cwd(), exportRecord.storageKey) : null,
+      exportRecord.storageKey ? path.resolve(process.cwd(), "../ai-engine", exportRecord.storageKey) : null,
+      path.resolve(process.cwd(), "storage/exports", fileName),
+      path.resolve(process.cwd(), "../ai-engine/storage/exports", fileName),
+    ].filter(Boolean);
+
+    const filePath = candidatePaths.find((p) => fs.existsSync(p));
+    if (filePath) {
+      return {
+        filePath,
+        fileName,
+        format: exportRecord.format,
+      };
     }
 
-    return {
-      filePath,
-      fileName: exportRecord.fileName || `report.${exportRecord.format.toLowerCase()}`,
-      format: exportRecord.format,
-    };
+    // Proxy download directly from AI Engine if file resides on AI Engine container/service
+    try {
+      const res = await fetch(
+        `${AIEngineClient.baseURL}/api/v1/reports/export/${encodeURIComponent(exportId)}/download`,
+        { headers: AIEngineClient.defaultHeaders }
+      );
+      if (res.ok) {
+        const arrayBuf = await res.arrayBuffer();
+        return {
+          buffer: Buffer.from(arrayBuf),
+          contentType: res.headers.get("content-type") || "application/octet-stream",
+          fileName,
+          format: exportRecord.format,
+        };
+      }
+    } catch (err) {
+      logger.warn(`[ReportService] AI Engine export download proxy failed: ${err.message}`);
+    }
+
+    throw new AppError("Export file is not available on disk", 404, "EXPORT_FILE_MISSING");
   }
 
   /**

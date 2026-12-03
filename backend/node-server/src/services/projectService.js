@@ -43,6 +43,38 @@ export class ProjectService {
   }
 
   /**
+   * Computes normalized run/source/document counts for a project record
+   */
+  static formatProjectWithCounts(p) {
+    const runsCount = p._count?.runs ?? (Array.isArray(p.runs) ? p.runs.length : 0);
+    const documentsCount = p._count?.documents ?? 0;
+
+    let runSourcesSum = 0;
+    for (const r of p.runs || []) {
+      const rep = r.reports?.[0];
+      const repMeta = rep?.metadata || {};
+      const cnt = Math.max(
+        r._count?.runSources || 0,
+        Number(repMeta.sources_count || 0),
+        rep?._count?.citations || 0
+      );
+      runSourcesSum += cnt;
+    }
+
+    const sourcesCount = runSourcesSum + documentsCount;
+    const { runs: _runs, ...rest } = p;
+
+    return {
+      ...rest,
+      name: p.title,
+      runsCount,
+      sourcesCount,
+      documentsCount,
+      corpusCount: documentsCount,
+    };
+  }
+
+  /**
    * Lists projects in a workspace with search, filtering, and pagination
    */
   static async listProjects(workspaceId, userId, query = {}) {
@@ -79,27 +111,78 @@ export class ProjectService {
         : {}),
     };
 
-    let total = await prisma.researchProject.count({ where });
+    const [total, projects] = await Promise.all([
+      prisma.researchProject.count({ where }),
+      prisma.researchProject.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { [sortBy]: sortOrder },
+        include: {
+          createdBy: {
+            select: { id: true, name: true, email: true, image: true },
+          },
+          runs: {
+            select: {
+              id: true,
+              _count: { select: { runSources: true } },
+              reports: {
+                orderBy: { createdAt: "desc" },
+                take: 1,
+                select: {
+                  metadata: true,
+                  _count: { select: { citations: true } },
+                },
+              },
+            },
+          },
+          _count: {
+            select: {
+              runs: true,
+              documents: true,
+              memories: true,
+            },
+          },
+        },
+      }),
+    ]);
 
-    // Ensure at least one default project exists in this workspace
-    if (total === 0 && !query.search && !query.status) {
-      await prisma.researchProject.create({
-        data: {
-          title: "Primary Research & Synthesis",
-          description: "Default workspace project for empirical research and synthesis dossiers.",
-          status: "ACTIVE",
-          workspaceId: targetWorkspaceId,
-          createdById: userId,
+    const formatted = projects.map((p) => this.formatProjectWithCounts(p));
+    return formatPaginatedResponse(formatted, total, page, limit);
+  }
+
+  /**
+   * Creates a new research project
+   */
+  static async createProject(userId, data) {
+    let targetWorkspaceId = data.workspaceId;
+    let workspace = null;
+
+    if (targetWorkspaceId && targetWorkspaceId !== "ws_default_01") {
+      workspace = await prisma.workspace.findUnique({
+        where: { id: targetWorkspaceId },
+        include: {
+          members: { where: { userId } },
         },
       });
-      total = 1;
+    } else {
+      workspace = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+      targetWorkspaceId = workspace.id;
     }
 
-    const projects = await prisma.researchProject.findMany({
-      where,
-      skip,
-      take: limit,
-      orderBy: { [sortBy]: sortOrder },
+    if (!workspace || (workspace.ownerId !== userId && (workspace.members?.length || 0) === 0)) {
+      throw new AppError("Access denied to create project in this workspace", 403, "WORKSPACE_FORBIDDEN");
+    }
+
+    const projectTitle = (data.title || data.name || "").trim();
+    const project = await prisma.researchProject.create({
+      data: {
+        title: projectTitle,
+        description: data.description,
+        settings: data.settings || {},
+        workspaceId: targetWorkspaceId,
+        createdById: userId,
+      },
       include: {
         createdBy: {
           select: { id: true, name: true, email: true, image: true },
@@ -114,70 +197,50 @@ export class ProjectService {
       },
     });
 
-    return formatPaginatedResponse(projects, total, page, limit);
+    return this.formatProjectWithCounts(project);
   }
-
-  /**
-   * Creates a new research project
-   */
-  static async createProject(userId, data) {
-  // Verify membership in target workspace
-  const workspace = await prisma.workspace.findUnique({
-    where: { id: data.workspaceId },
-    include: {
-      members: { where: { userId } },
-    },
-  });
-
-  if (!workspace || (workspace.ownerId !== userId && workspace.members.length === 0)) {
-    throw new AppError("Access denied to create project in this workspace", 403, "WORKSPACE_FORBIDDEN");
-  }
-
-  const project = await prisma.researchProject.create({
-    data: {
-      title: data.title,
-      description: data.description,
-      settings: data.settings || {},
-      workspaceId: data.workspaceId,
-      createdById: userId,
-    },
-    include: {
-      createdBy: {
-        select: { id: true, name: true, email: true, image: true },
-      },
-    },
-  });
-
-  return project;
-}
 
   /**
    * Retrieves single project details
    */
   static async getProjectById(projectId, userId) {
-  const { project } = await this.validateProjectAccess(projectId, userId);
+    await this.validateProjectAccess(projectId, userId);
 
-  const detailed = await prisma.researchProject.findUnique({
-    where: { id: projectId },
-    include: {
-      createdBy: {
-        select: { id: true, name: true, email: true, image: true },
-      },
-      workspace: {
-        select: { id: true, name: true, ownerId: true },
-      },
-      _count: {
-        select: {
-          runs: true,
-          documents: true,
-          memories: true,
+    const detailed = await prisma.researchProject.findUnique({
+      where: { id: projectId },
+      include: {
+        createdBy: {
+          select: { id: true, name: true, email: true, image: true },
+        },
+        workspace: {
+          select: { id: true, name: true, ownerId: true },
+        },
+        runs: {
+          select: {
+            id: true,
+            _count: { select: { runSources: true } },
+            reports: {
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              select: {
+                metadata: true,
+                _count: { select: { citations: true } },
+              },
+            },
+          },
+        },
+        _count: {
+          select: {
+            runs: true,
+            documents: true,
+            memories: true,
+          },
         },
       },
-    },
-  });
+    });
 
-  return detailed;
-}
+    return detailed ? this.formatProjectWithCounts(detailed) : null;
+  }
 
   /**
    * Updates project details

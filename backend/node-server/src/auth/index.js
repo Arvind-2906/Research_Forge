@@ -42,11 +42,10 @@ export const auth = betterAuth({
     errorURL: `${config.FRONTEND_URL}/login`,
   },
   session: {
-    expiresIn: 60 * 60 * 2, // 2 hours
-    updateAge: 60 * 30, // 30 minutes
+    expiresIn: 60 * 60 * 2, // 2 hours idle lifetime
+    updateAge: 60 * 60 * 2, // Do not auto-extend on every request; token refresh handles rotation up to 4h hard cap
     cookieCache: {
-      enabled: true,
-      maxAge: 5 * 60, // 5 minutes
+      enabled: false, // Enforce immediate revocation and 4-hour hard session cap
     },
   },
 });

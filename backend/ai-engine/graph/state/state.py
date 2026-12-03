@@ -86,12 +86,16 @@ class ResearchState(TypedDict, total=False):
     evidence: Annotated[List[Dict[str, Any]], operator.add]
     verification_results: Annotated[List[Dict[str, Any]], take_last]
     contradictions: Annotated[List[Dict[str, Any]], take_last]
+    contradiction_gate: str
+    contradiction_approved: Annotated[bool, take_last]
+    contradiction_resolution_notes: Annotated[Optional[str], take_last]
     research_gaps: Annotated[List[str], take_last]
     coverage_assessment: Annotated[Optional[Dict[str, Any]], take_last]
 
     # Control loops and budget limits
     research_iterations: Annotated[int, take_last]
     max_iterations: int
+    needs_follow_up: Annotated[bool, take_last]
     is_paused: bool
     is_cancelled: bool
 

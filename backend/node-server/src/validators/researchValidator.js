@@ -4,6 +4,7 @@ export const createRunSchema = z
   .object({
     projectId: z.string().optional(),
     workspaceId: z.string().optional(),
+    documentIds: z.array(z.string()).optional(),
     question: z.string().optional(),
     query: z.string().optional(),
     title: z.string().optional(),

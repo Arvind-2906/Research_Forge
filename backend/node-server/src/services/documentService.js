@@ -1,6 +1,10 @@
 import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
+import { AIEngineClient } from "./aiEngineClient.js";
+import { WorkspaceService } from "./workspaceService.js";
+import { KnowledgeGraphService } from "./knowledgeGraphService.js";
+import { logger } from "../utils/logger.js";
 
 export class DocumentService {
   /**
@@ -72,6 +76,207 @@ export class DocumentService {
   }
 
   /**
+   * Uploads file bytes/text, creates DocumentAsset, ingests vectors into RAG via AI Engine,
+   * and registers a corresponding DOCUMENT node in the Knowledge Graph.
+   */
+  static async uploadAndIngest(userId, data) {
+    let workspace = null;
+    let resolvedProjectId = data.projectId || null;
+    let resolvedRun = null;
+
+    if (data.runId) {
+      resolvedRun = await prisma.researchRun.findUnique({
+        where: { id: data.runId },
+        include: {
+          project: {
+            include: {
+              workspace: {
+                include: { members: { where: { userId } } },
+              },
+            },
+          },
+        },
+      });
+      if (!resolvedRun) {
+        throw new AppError("Research run not found", 404, "RUN_NOT_FOUND");
+      }
+      workspace = resolvedRun.project.workspace;
+      resolvedProjectId = resolvedProjectId || resolvedRun.projectId;
+    }
+
+    if (!workspace && data.workspaceId && data.workspaceId !== "ws_default_01") {
+      workspace = await prisma.workspace.findUnique({
+        where: { id: data.workspaceId },
+        include: { members: { where: { userId } } },
+      });
+    }
+    if (!workspace) {
+      workspace = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+    }
+
+    const isOwner = workspace.ownerId === userId;
+    const isMember = workspace.members?.length > 0;
+    if (!isOwner && !isMember) {
+      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+    }
+
+    const safeFileName = `${Date.now()}-${data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    const docRecord = await prisma.documentAsset.create({
+      data: {
+        workspaceId: workspace.id,
+        projectId: resolvedProjectId,
+        runId: resolvedRun ? resolvedRun.id : null,
+        fileName: safeFileName,
+        originalName: data.fileName,
+        mimeType: data.mimeType || "application/octet-stream",
+        fileSize: BigInt(data.fileSize || 0),
+        storageKey: `rag://${workspace.id}/${safeFileName}`,
+        metadata: {
+          originalSize: data.fileSize || 0,
+          ...(resolvedRun ? { runId: resolvedRun.id } : {}),
+        },
+        uploadedById: userId,
+        status: "PROCESSING",
+      },
+    });
+
+    try {
+      const ragRes = await AIEngineClient.post("/api/v1/rag/ingest", {
+        filename: data.fileName,
+        content_base64: data.contentBase64,
+        content_text: data.contentText,
+        workspace_id: workspace.id,
+        project_id: resolvedProjectId,
+        run_id: resolvedRun ? resolvedRun.id : null,
+        mime_type: data.mimeType || null,
+      });
+
+      const updated = await prisma.documentAsset.update({
+        where: { id: docRecord.id },
+        data: {
+          status: "PROCESSED",
+          metadata: {
+            sourceId: ragRes?.source_id,
+            snapshotId: ragRes?.snapshot_id,
+            totalChunks: ragRes?.total_chunks || 0,
+            totalPages: ragRes?.total_pages || 1,
+            totalWords: ragRes?.total_words || 0,
+            ...(resolvedRun ? { runId: resolvedRun.id } : {}),
+          },
+        },
+        include: {
+          uploadedBy: { select: { id: true, name: true, email: true } },
+        },
+      });
+
+      // Also register a SOURCE node in the workspace Knowledge Graph (and link to run TOPIC if scoped)
+      try {
+        const nodeMeta = {
+          documentId: updated.id,
+          sourceId: ragRes?.source_id,
+          mimeType: data.mimeType,
+          ...(resolvedRun ? { runId: resolvedRun.id } : {}),
+        };
+
+        let createdSourceNode = null;
+        try {
+          const kgResp = await AIEngineClient.post("/api/v1/kg/nodes", {
+            workspace_id: workspace.id,
+            name: data.fileName.slice(0, 120),
+            type: "SOURCE",
+            description: `Uploaded Document (${ragRes?.total_chunks || 0} vector chunks indexed, ${ragRes?.total_words || 0} words)`,
+            metadata: nodeMeta,
+            deduplicate: true,
+          });
+          createdSourceNode = kgResp?.data || null;
+        } catch {
+          createdSourceNode = await prisma.knowledgeNode.create({
+            data: {
+              workspaceId: workspace.id,
+              name: data.fileName.slice(0, 120),
+              type: "SOURCE",
+              description: `Uploaded Document (${ragRes?.total_chunks || 0} vector chunks indexed, ${ragRes?.total_words || 0} words)`,
+              metadata: nodeMeta,
+            },
+          });
+        }
+
+        if (resolvedRun && createdSourceNode?.id) {
+          const topicName = (resolvedRun.question || "Research Topic").slice(0, 120);
+          let topicNode = await prisma.knowledgeNode.findFirst({
+            where: {
+              workspaceId: workspace.id,
+              type: "TOPIC",
+              OR: [
+                { metadata: { path: ["runId"], equals: resolvedRun.id } },
+                { name: { equals: topicName, mode: "insensitive" } },
+              ],
+            },
+          });
+          if (!topicNode) {
+            topicNode = await prisma.knowledgeNode.create({
+              data: {
+                workspaceId: workspace.id,
+                name: topicName,
+                type: "TOPIC",
+                description: resolvedRun.question,
+                metadata: { runId: resolvedRun.id, projectId: resolvedRun.projectId },
+              },
+            });
+          }
+
+          await prisma.knowledgeEdge.upsert({
+            where: {
+              sourceNodeId_targetNodeId_relationship: {
+                sourceNodeId: topicNode.id,
+                targetNodeId: createdSourceNode.id,
+                relationship: "REFERENCES",
+              },
+            },
+            update: {},
+            create: {
+              sourceNodeId: topicNode.id,
+              targetNodeId: createdSourceNode.id,
+              relationship: "REFERENCES",
+              description: "Document uploaded to research Knowledge Base",
+            },
+          });
+        }
+
+        if (createdSourceNode?.id) {
+          await KnowledgeGraphService.linkSourceNodeToRelatedNodes(
+            workspace.id,
+            createdSourceNode,
+            ragRes?.title || ""
+          );
+        }
+      } catch (kgErr) {
+        logger.debug(`[DocumentService] Non-fatal KG node registration: ${kgErr.message}`);
+      }
+
+      return {
+        ...updated,
+        fileSize: Number(updated.fileSize),
+      };
+    } catch (err) {
+      logger.warn(`[DocumentService] RAG ingestion error for ${data.fileName}: ${err.message}`);
+      const failed = await prisma.documentAsset.update({
+        where: { id: docRecord.id },
+        data: {
+          status: "FAILED",
+          metadata: { error: err.message },
+        },
+      });
+      throw new AppError(
+        `Document uploaded but indexing failed: ${err.message}`,
+        502,
+        "DOCUMENT_INGEST_FAILED",
+        { documentId: failed.id }
+      );
+    }
+  }
+
+  /**
    * Lists documents in workspace or project
    */
   static async listDocuments(userId, query) {
@@ -83,6 +288,7 @@ export class DocumentService {
         ...(query.workspaceId && query.workspaceId !== "ws_default_01" ? { id: query.workspaceId } : {}),
       },
       ...(query.projectId ? { projectId: query.projectId } : {}),
+      ...(query.runId ? { runId: query.runId } : {}),
       ...(query.status ? { status: query.status } : {}),
     };
 

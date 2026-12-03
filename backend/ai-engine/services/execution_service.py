@@ -21,6 +21,8 @@ from schemas.execution import (
     PlanApprovalRequest,
     PlanRejectionRequest,
 )
+from services.llm_service import llm_service
+from services.knowledge_graph_service import knowledge_graph_service
 from utils.logger import logger
 
 
@@ -35,6 +37,7 @@ NODE_PROGRESS_MAP = {
     "evidence_extraction": 75,
     "verification": 80,
     "contradiction": 85,
+    "contradiction_approval_gate": 86,
     "coverage": 87,
     "gap_analysis": 89,
     "synthesis": 93,
@@ -87,11 +90,36 @@ class ExecutionService:
 
         config_data = run.get("configuration") or {}
         requires_approval = config_data.get("requires_approval", False)
-        max_iterations = config_data.get("max_iterations", 2)
+        raw_max_iter = config_data.get("max_iterations", 2)
+        try:
+            max_iterations = min(2, max(1, int(raw_max_iter)))
+        except (TypeError, ValueError):
+            max_iterations = 2
 
         workspace_id = run.get("workspaceId")
         if not workspace_id and req.config:
             workspace_id = req.config.get("workspace_id") or req.config.get("workspaceId")
+
+        model_routing = (
+            config_data.get("modelRouting")
+            or (req.config or {}).get("modelRouting")
+            or {}
+        )
+        raw_threshold = config_data.get("consensusThreshold") or (req.config or {}).get("consensusThreshold")
+        target_confidence = 0.85
+        if raw_threshold is not None:
+            try:
+                val = float(raw_threshold)
+                target_confidence = round(val / 100.0 if val > 1.0 else val, 3)
+            except (TypeError, ValueError):
+                target_confidence = 0.85
+
+        raw_gate = (
+            config_data.get("contradictionGate")
+            or (req.config or {}).get("contradictionGate")
+            or "autonomous"
+        )
+        contradiction_gate = "human" if str(raw_gate).strip().lower() == "human" else "autonomous"
 
         # Prepare initial state
         initial_state: ResearchState = {
@@ -104,6 +132,7 @@ class ExecutionService:
             "plan_approved": not requires_approval,
             "research_iterations": 0,
             "max_iterations": max_iterations,
+            "needs_follow_up": False,
             "is_paused": False,
             "is_cancelled": False,
             "search_queries": [],
@@ -114,9 +143,16 @@ class ExecutionService:
             "evidence": [],
             "verification_results": [],
             "contradictions": [],
+            "contradiction_gate": contradiction_gate,
+            "contradiction_approved": False,
+            "contradiction_resolution_notes": None,
             "research_gaps": [],
             "errors": [],
-            "execution_metadata": {},
+            "execution_metadata": {
+                "model_routing": model_routing,
+                "target_confidence": target_confidence,
+                "contradiction_gate": contradiction_gate,
+            },
         }
 
         # Spawn background LangGraph execution task
@@ -139,8 +175,10 @@ class ExecutionService:
             graph_thread_id=thread_id,
         )
 
-    async def _handle_node_event(self, run_id: str, node_name: str, node_update: Dict[str, Any]) -> None:
+    async def _handle_node_event(self, run_id: str, node_name: str, node_update: Any) -> None:
         """Emits standard agent progress and domain-specific events for a completed node."""
+        if node_name == "__interrupt__" or not isinstance(node_update, dict):
+            return
         phase = node_update.get("current_phase", node_name.upper())
         status = node_update.get("current_status", "PROCESSING")
         progress_pct = NODE_PROGRESS_MAP.get(node_name, 50)
@@ -233,20 +271,34 @@ class ExecutionService:
                 logger.warning(f"[ExecutionService] Error updating task status for source_extraction: {e}")
         elif node_name == "gap_analysis":
             try:
-                tasks = await task_repository.get_tasks_for_run(run_id)
-                for t in tasks:
-                    if t.get("priority") == 3 and t.get("status") != "COMPLETED":
-                        await task_repository.update_task_status(t["id"], "COMPLETED")
-                    elif t.get("priority") == 4 and t.get("status") == "PENDING":
-                        await task_repository.update_task_status(t["id"], "RUNNING")
-                await run_repository.update_status(run_id=run_id, status="SYNTHESIZING")
-                await event_repository.create_event(
-                    run_id=run_id,
-                    event_type="run.status_changed",
-                    message="Advancing pipeline to Synthesis & Dossier Authoring stage",
-                    agent_name="Orchestrator",
-                    payload={"previous_status": "VERIFYING", "new_status": "SYNTHESIZING"},
+                is_looping = bool(
+                    node_update.get("needs_follow_up")
+                    or node_update.get("research_gaps")
                 )
+                if is_looping:
+                    await run_repository.update_status(run_id=run_id, status="RUNNING")
+                    await event_repository.create_event(
+                        run_id=run_id,
+                        event_type="run.status_changed",
+                        message="Evidence gap detected — initiating targeted Pass 2 discovery loop",
+                        agent_name="Orchestrator",
+                        payload={"previous_status": "VERIFYING", "new_status": "RUNNING"},
+                    )
+                else:
+                    tasks = await task_repository.get_tasks_for_run(run_id)
+                    for t in tasks:
+                        if t.get("priority") == 3 and t.get("status") != "COMPLETED":
+                            await task_repository.update_task_status(t["id"], "COMPLETED")
+                        elif t.get("priority") == 4 and t.get("status") == "PENDING":
+                            await task_repository.update_task_status(t["id"], "RUNNING")
+                    await run_repository.update_status(run_id=run_id, status="SYNTHESIZING")
+                    await event_repository.create_event(
+                        run_id=run_id,
+                        event_type="run.status_changed",
+                        message="Advancing pipeline to Synthesis & Dossier Authoring stage",
+                        agent_name="Orchestrator",
+                        payload={"previous_status": "VERIFYING", "new_status": "SYNTHESIZING"},
+                    )
             except Exception as e:
                 logger.warning(f"[ExecutionService] Error updating task status for gap_analysis: {e}")
         elif node_name in ("report_generation", "quality_review"):
@@ -266,6 +318,13 @@ class ExecutionService:
     ) -> None:
         """Executes the compiled LangGraph workflow asynchronously in the background."""
         logger.info(f"[ExecutionService] Background graph starting for run {run_id}")
+        routing = (initial_state.get("execution_metadata") or {}).get("model_routing") or {}
+        override_token = llm_service.set_run_overrides({
+            "verification_model": routing.get("verifierModel"),
+            "extraction_model": routing.get("ingestionModel"),
+            "synthesis_model": routing.get("synthesizerModel"),
+            "failover_enabled": routing.get("failoverEnabled", True),
+        })
         try:
             async with checkpoint_manager.get_checkpointer() as checkpointer:
                 compiled_graph = graph_builder.build(checkpointer=checkpointer)
@@ -300,6 +359,20 @@ class ExecutionService:
                     message="Research run workflow completed successfully",
                     agent_name="Orchestrator",
                 )
+                # Auto-populate workspace Knowledge Graph from verified claims & sources
+                ws_id = run.get("workspaceId") or initial_state.get("workspace_id")
+                if ws_id:
+                    try:
+                        kg_res = await knowledge_graph_service.populate_from_run(run_id=run_id, workspace_id=ws_id)
+                        await event_repository.create_event(
+                            run_id=run_id,
+                            event_type="KG_POPULATED",
+                            message=f"Updated workspace Knowledge Graph ({kg_res.get('nodes_count', 0)} nodes, {kg_res.get('edges_count', 0)} edges)",
+                            agent_name="KnowledgeGraphService",
+                            payload=kg_res,
+                        )
+                    except Exception as kg_err:
+                        logger.warning(f"[ExecutionService] Non-fatal KG auto-populate notice for {run_id}: {kg_err}")
                 logger.info(f"[ExecutionService] Run {run_id} completed successfully")
 
         except asyncio.CancelledError:
@@ -343,6 +416,8 @@ class ExecutionService:
                 payload={"error": str(e)},
             )
         finally:
+            if override_token is not None:
+                llm_service.reset_run_overrides(override_token)
             self._active_tasks.pop(run_id, None)
 
     async def pause_run(self, run_id: str) -> RunExecutionResponse:
@@ -382,8 +457,12 @@ class ExecutionService:
             graph_thread_id=run.get("graphThreadId"),
         )
 
-    async def resume_run(self, run_id: str) -> RunExecutionResponse:
-        """Resumes research execution from current checkpoint."""
+    async def resume_run(
+        self,
+        run_id: str,
+        resume_input: Optional[Dict[str, Any]] = None,
+    ) -> RunExecutionResponse:
+        """Resumes research execution from current checkpoint or human interrupt gate."""
         run = await run_repository.get_run(run_id)
         if not run:
             raise HTTPException(status_code=404, detail=f"ResearchRun {run_id} not found")
@@ -404,6 +483,7 @@ class ExecutionService:
             event_type="run.resumed",
             message="Research run execution resumed",
             agent_name="Orchestrator",
+            payload=resume_input or None,
         )
 
         # Resume background graph
@@ -411,7 +491,7 @@ class ExecutionService:
             self._resume_graph_lifecycle(
                 run_id=run_id,
                 thread_id=thread_id,
-                resume_input=None,
+                resume_input=resume_input,
             )
         )
         self._active_tasks[run_id] = bg_task
@@ -432,12 +512,31 @@ class ExecutionService:
     ) -> None:
         """Resumes an interrupted or paused graph from checkpoint."""
         logger.info(f"[ExecutionService] Resuming graph for run {run_id}")
+        override_token = None
         try:
+            run_meta = await run_repository.get_run(run_id)
+            routing = ((run_meta or {}).get("configuration") or {}).get("modelRouting") or {}
+            override_token = llm_service.set_run_overrides({
+                "verification_model": routing.get("verifierModel"),
+                "extraction_model": routing.get("ingestionModel"),
+                "synthesis_model": routing.get("synthesizerModel"),
+                "failover_enabled": routing.get("failoverEnabled", True),
+            })
             async with checkpoint_manager.get_checkpointer() as checkpointer:
                 compiled_graph = graph_builder.build(checkpointer=checkpointer)
                 thread_config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
 
-                stream_input = Command(resume=resume_input) if resume_input is not None else None
+                effective_resume = resume_input
+                if effective_resume is None:
+                    try:
+                        state_snapshot = await compiled_graph.aget_state(thread_config)
+                        tasks = getattr(state_snapshot, "tasks", ()) or ()
+                        if any(getattr(t, "interrupts", None) for t in tasks):
+                            effective_resume = {"approved": True}
+                    except Exception:
+                        pass
+
+                stream_input = Command(resume=effective_resume) if effective_resume is not None else None
 
                 async for event in compiled_graph.astream(stream_input, config=thread_config):
                     for node_name, node_update in event.items():
@@ -461,6 +560,19 @@ class ExecutionService:
                     message="Research run workflow completed successfully",
                     agent_name="Orchestrator",
                 )
+                ws_id = run.get("workspaceId")
+                if ws_id:
+                    try:
+                        kg_res = await knowledge_graph_service.populate_from_run(run_id=run_id, workspace_id=ws_id)
+                        await event_repository.create_event(
+                            run_id=run_id,
+                            event_type="KG_POPULATED",
+                            message=f"Updated workspace Knowledge Graph ({kg_res.get('nodes_count', 0)} nodes, {kg_res.get('edges_count', 0)} edges)",
+                            agent_name="KnowledgeGraphService",
+                            payload=kg_res,
+                        )
+                    except Exception as kg_err:
+                        logger.warning(f"[ExecutionService] Non-fatal KG auto-populate notice for {run_id}: {kg_err}")
 
         except asyncio.CancelledError:
             logger.info(f"[ExecutionService] Resumed run {run_id} cancelled.")
@@ -503,6 +615,8 @@ class ExecutionService:
                 payload={"error": str(e)},
             )
         finally:
+            if override_token is not None:
+                llm_service.reset_run_overrides(override_token)
             self._active_tasks.pop(run_id, None)
 
     async def cancel_run(self, run_id: str) -> RunExecutionResponse:

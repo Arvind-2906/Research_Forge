@@ -8,7 +8,7 @@ Protected by X-Internal-Service-Key.
 import json
 import asyncio
 from typing import Optional, Dict, Any
-from fastapi import APIRouter, Depends, Request, Header, Query, HTTPException
+from fastapi import APIRouter, Depends, Request, Header, Query, HTTPException, Body
 from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
 from api.dependencies.auth import verify_internal_service_key
@@ -44,9 +44,12 @@ async def pause_research(run_id: str):
 
 
 @router.post("/{run_id}/resume", response_model=RunExecutionResponse)
-async def resume_research(run_id: str):
-    """Resumes a paused research run from checkpoint."""
-    return await execution_service.resume_run(run_id)
+async def resume_research(
+    run_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+):
+    """Resumes a paused research run from checkpoint or human gate."""
+    return await execution_service.resume_run(run_id, resume_input=payload)
 
 
 @router.post("/{run_id}/cancel", response_model=RunExecutionResponse)

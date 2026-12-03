@@ -113,5 +113,29 @@ export class KnowledgeGraphController {
       next(error);
     }
   }
+
+  static async getSnapshot(req, res, next) {
+    try {
+      const workspaceId = req.query.workspaceId || req.headers["x-workspace-id"];
+      const snapshot = await KnowledgeGraphService.getWorkspaceGraph(
+        req.user.id,
+        workspaceId,
+        req.query
+      );
+      res.status(200).json({ success: true, data: snapshot });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async syncCompleted(req, res, next) {
+    try {
+      const workspaceId = req.body?.workspaceId || req.query.workspaceId || req.headers["x-workspace-id"];
+      const result = await KnowledgeGraphService.syncCompletedRuns(req.user.id, workspaceId);
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 

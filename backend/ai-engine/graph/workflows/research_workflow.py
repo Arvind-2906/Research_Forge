@@ -18,6 +18,7 @@ from graph.nodes import (
     evidence_extraction_node,
     verification_node,
     contradiction_node,
+    contradiction_approval_gate_node,
     coverage_node,
     gap_analysis_node,
     synthesis_node,
@@ -27,6 +28,7 @@ from graph.nodes import (
 )
 from graph.edges import (
     route_after_planning,
+    route_after_contradiction,
     route_after_gap_analysis,
     route_after_quality_review,
 )
@@ -47,6 +49,7 @@ def create_research_workflow() -> StateGraph:
     workflow.add_node("evidence_extraction", evidence_extraction_node)
     workflow.add_node("verification", verification_node)
     workflow.add_node("contradiction", contradiction_node)
+    workflow.add_node("contradiction_approval_gate", contradiction_approval_gate_node)
     workflow.add_node("coverage", coverage_node)
     workflow.add_node("gap_analysis", gap_analysis_node)
     workflow.add_node("synthesis", synthesis_node)
@@ -86,7 +89,15 @@ def create_research_workflow() -> StateGraph:
     # Verification pipeline
     workflow.add_edge("evidence_extraction", "verification")
     workflow.add_edge("verification", "contradiction")
-    workflow.add_edge("contradiction", "coverage")
+    workflow.add_conditional_edges(
+        "contradiction",
+        route_after_contradiction,
+        {
+            "contradiction_approval_gate": "contradiction_approval_gate",
+            "coverage": "coverage",
+        },
+    )
+    workflow.add_edge("contradiction_approval_gate", "coverage")
     workflow.add_edge("coverage", "gap_analysis")
 
     # Gap analysis -> (conditional: loop back to web_research OR proceed to synthesis)

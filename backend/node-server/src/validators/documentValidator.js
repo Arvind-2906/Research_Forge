@@ -12,3 +12,18 @@ export const createDocumentSchema = z.object({
   metadata: z.record(z.any()).optional().nullable(),
 });
 
+export const uploadDocumentSchema = z
+  .object({
+    workspaceId: z.string().optional(),
+    projectId: z.string().optional().nullable(),
+    runId: z.string().optional().nullable(),
+    fileName: z.string().min(1, "File name is required"),
+    mimeType: z.string().default("application/octet-stream"),
+    fileSize: z.number().int().nonnegative().default(0),
+    contentBase64: z.string().optional(),
+    contentText: z.string().optional(),
+  })
+  .refine((d) => Boolean(d.contentBase64 || d.contentText), {
+    message: "Either contentBase64 or contentText must be provided",
+  });
+

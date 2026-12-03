@@ -83,7 +83,7 @@ Instructions:
         result = await llm_service.ainvoke_structured(
             messages=prompt,
             schema=EvidenceExtractionLLMOutput,
-            role=ModelRole.LIGHTWEIGHT,
+            role=ModelRole.EXTRACTION,
             temperature=0.1,
         )
 

@@ -1,6 +1,55 @@
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
 
+let activeRefreshPromise = null;
+
+async function attemptTokenRefresh() {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  activeRefreshPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/auth/token/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+
+      if (!res.ok) {
+        return false;
+      }
+
+      const data = await res.json().catch(() => null);
+      if (typeof window !== "undefined" && data?.session) {
+        localStorage.setItem(
+          "rf_session_meta",
+          JSON.stringify({
+            expiresAt: data.session.expiresAt,
+            maxExpiresAt: data.session.maxExpiresAt,
+            accessTokenExpiresAt: data.accessTokenExpiresAt,
+          })
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+function handleSessionExpired() {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("rf_user");
+    localStorage.removeItem("rf_session_meta");
+    window.dispatchEvent(new CustomEvent("rf:session-expired"));
+  }
+}
+
 class ApiError extends Error {
   constructor(message, status, code, details) {
     super(message);
@@ -44,6 +93,26 @@ export async function fetchApi(endpoint, options = {}) {
     headers: mergedHeaders,
   });
 
+  // Transparently refresh access token once on 401 and retry the request
+  const isAuthAction =
+    endpoint.includes("/auth/token/refresh") ||
+    endpoint.includes("/auth/token/logout") ||
+    endpoint.includes("/auth/sign-in") ||
+    endpoint.includes("/auth/sign-up") ||
+    endpoint.includes("/auth/sign-out");
+
+  if (response.status === 401 && !options._isRetry && !isAuthAction) {
+    const refreshed = await attemptTokenRefresh();
+    if (refreshed) {
+      return fetchApi(endpoint, { ...options, _isRetry: true });
+    }
+    handleSessionExpired();
+  }
+
+  if (options.responseType === "blob" && response.ok) {
+    return await response.blob();
+  }
+
   const contentType = response.headers.get("content-type") || "";
   let data = null;
 
@@ -69,6 +138,8 @@ export async function fetchApi(endpoint, options = {}) {
 export const api = {
   get: (endpoint, options = {}) =>
     fetchApi(endpoint, { method: "GET", ...options }),
+  getBlob: (endpoint, options = {}) =>
+    fetchApi(endpoint, { method: "GET", responseType: "blob", ...options }),
   post: (endpoint, body, options = {}) =>
     fetchApi(endpoint, {
       method: "POST",

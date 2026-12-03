@@ -52,3 +52,62 @@ async def readiness_check():
 
     return payload
 
+
+@router.get("/models", status_code=status.HTTP_200_OK)
+async def get_model_catalog():
+    """Returns active Groq LLM and Hugging Face embedding configuration and supported model options."""
+    settings = get_settings()
+    return {
+        "providers": {
+            "groq": bool(settings.GROQ_API_KEY),
+            "huggingface": bool(settings.hf_api_token),
+        },
+        "defaults": {
+            "primary_model": settings.PRIMARY_REASONING_MODEL,
+            "lightweight_model": settings.LIGHTWEIGHT_TASK_MODEL,
+            "extraction_model": settings.LIGHTWEIGHT_TASK_MODEL,
+            "embedding_model": settings.EMBEDDING_MODEL,
+            "embedding_dimension": settings.EMBEDDING_DIMENSION,
+        },
+        "available_llm_models": [
+            {
+                "id": "openai/gpt-oss-120b",
+                "label": "GPT-OSS 120B (Groq Primary Reasoning)",
+                "provider": "Groq",
+                "tier": "primary",
+            },
+            {
+                "id": "openai/gpt-oss-20b",
+                "label": "GPT-OSS 20B (Groq Fast & Structured)",
+                "provider": "Groq",
+                "tier": "lightweight",
+            },
+            {
+                "id": "llama-3.3-70b-versatile",
+                "label": "Llama 3.3 70B Versatile (Groq)",
+                "provider": "Groq",
+                "tier": "primary",
+            },
+            {
+                "id": "llama-3.1-8b-instant",
+                "label": "Llama 3.1 8B Instant (Groq)",
+                "provider": "Groq",
+                "tier": "lightweight",
+            },
+            {
+                "id": "qwen/qwen3-32b",
+                "label": "Qwen 3 32B (Groq Reasoning)",
+                "provider": "Groq",
+                "tier": "primary",
+            },
+        ],
+        "embedding_models": [
+            {
+                "id": settings.EMBEDDING_MODEL,
+                "label": f"{settings.EMBEDDING_MODEL} ({settings.EMBEDDING_DIMENSION}-d pgvector)",
+                "provider": "Hugging Face / FastEmbed",
+                "dimension": settings.EMBEDDING_DIMENSION,
+            }
+        ],
+    }
+

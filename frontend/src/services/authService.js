@@ -10,13 +10,28 @@ export const authService = {
   },
 
   async signOut() {
-    return api.post("/auth/sign-out", {});
+    return api.post("/auth/token/logout", {});
+  },
+
+  async exchangeTokens() {
+    try {
+      return await api.post("/auth/token/exchange", {});
+    } catch {
+      return null;
+    }
+  },
+
+  async refreshTokens() {
+    try {
+      return await api.post("/auth/token/refresh", {});
+    } catch {
+      return null;
+    }
   },
 
   async getSession() {
     try {
-      const res = await api.get("/auth/get-session");
-      // Better-auth returns { user, session } or null
+      const res = await api.get("/auth/token/session");
       return res;
     } catch {
       return null;

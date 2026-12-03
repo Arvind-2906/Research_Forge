@@ -153,13 +153,17 @@ class ReportRepository:
     async def get_citations_for_report(self, report_id: str) -> List[Dict[str, Any]]:
         """Fetches citations for a given report."""
         query = """
-            SELECT c.id, c."citationNumber", c.locator, c.anchor, c."citationText",
+            SELECT c.id, c."citationNumber",
+                   COALESCE(NULLIF(c.locator, ''), NULLIF(c.anchor, ''), s.url) as locator,
+                   c.anchor, c."citationText",
                    c."claimId", c."reportId", c."evidenceId",
                    cl.claim as "claimText",
                    e."supportingQuote" as "evidenceQuote"
             FROM "ReportCitation" c
             LEFT JOIN "ResearchClaim" cl ON c."claimId" = cl.id
-            LEFT JOIN "ResearchEvidence" e ON c."evidenceId" = e.id
+            LEFT JOIN "Evidence" e ON c."evidenceId" = e.id
+            LEFT JOIN "SourceSnapshot" sn ON e."snapshotId" = sn.id
+            LEFT JOIN "ResearchSource" s ON sn."sourceId" = s.id
             WHERE c."reportId" = %s
             ORDER BY c."citationNumber" ASC
         """

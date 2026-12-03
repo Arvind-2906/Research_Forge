@@ -5,13 +5,6 @@ export class ProjectController {
   static async list(req, res, next) {
     try {
       const workspaceId = req.query.workspaceId || req.headers["x-workspace-id"];
-      if (!workspaceId) {
-        return res.status(400).json({
-          success: false,
-          error: { message: "workspaceId query parameter is required", code: "MISSING_WORKSPACE_ID" },
-        });
-      }
-
       const paginated = await ProjectService.listProjects(workspaceId, req.user.id, req.query);
       res.status(200).json({ success: true, data: paginated.items, items: paginated.items, pagination: paginated.pagination });
     } catch (error) {

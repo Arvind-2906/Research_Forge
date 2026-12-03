@@ -169,11 +169,13 @@ class SourceRepository:
         token_count: Optional[int] = None,
         embedding_model: str = "BAAI/bge-small-en-v1.5",
         metadata: Optional[Dict[str, Any]] = None,
+        content_hash: Optional[str] = None,
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """Inserts a single chunk with its 384-dimensional pgvector embedding."""
         chunk_id = generate_cuid("chk_")
         now = datetime.now(timezone.utc)
-        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        content_hash = content_hash or hashlib.sha256(content.encode("utf-8")).hexdigest()
         metadata_json = json.dumps(metadata) if metadata is not None else None
         embedding_val = np.array(embedding, dtype=np.float32) if embedding is not None else None
 
@@ -244,6 +246,25 @@ class SourceRepository:
         async with db.get_connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(query, params)
+                return await cur.fetchall()
+
+    async def get_sources_by_run(self, run_id: str) -> List[Dict[str, Any]]:
+        """Retrieves all ResearchSource records linked to a run or its report citations."""
+        query = """
+            SELECT DISTINCT s.id, s.url, s."canonicalUrl", s.title, s.author,
+                   s."sourceType", s.domain, s.metadata, s."createdAt"
+            FROM "ResearchSource" s
+            LEFT JOIN "ResearchRunSource" rns ON s.id = rns."sourceId" AND rns."runId" = %s
+            LEFT JOIN "SourceSnapshot" sn ON s.id = sn."sourceId"
+            LEFT JOIN "Evidence" ev ON sn.id = ev."snapshotId"
+            LEFT JOIN "ClaimEvidence" ce ON ev.id = ce."evidenceId"
+            LEFT JOIN "ResearchClaim" rc ON ce."claimId" = rc.id AND rc."runId" = %s
+            WHERE rns."runId" = %s OR rc."runId" = %s
+            ORDER BY s."createdAt" DESC
+        """
+        async with db.get_connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(query, (run_id, run_id, run_id, run_id))
                 return await cur.fetchall()
 
 

@@ -4,6 +4,76 @@ import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { researchService } from "../../../../services/researchService";
+import ConfirmModal from "../../../../components/ui/ConfirmModal";
+
+/**
+ * Classifies raw REST & SSE events consistently into Activity Stream tabs:
+ * - "tool_call": MCP tool calls, discovery searches, document retrievals, and page extractions
+ * - "contradiction": Contradiction checks/detections, contradicted claims, and errors
+ * - "agent_thought": Planning, claim extraction, verification, coverage, gap analysis, and synthesis
+ */
+function normalizeActivityEvent(ev, fallbackIdx = 0) {
+  const rawType = (ev.type || ev.eventType || "UPDATE").toString();
+  const upperType = rawType.toUpperCase().replace(/\./g, "_");
+  const agentName = ev.agent || ev.agentName || "Worker Swarm";
+  const agentLower = agentName.toLowerCase();
+  const severity = (ev.severity || "").toUpperCase();
+  const payload = ev.payload || {};
+
+  const isToolCall =
+    rawType === "tool_call" ||
+    upperType.startsWith("MCP_") ||
+    upperType.includes("TOOL") ||
+    upperType === "SOURCES_DISCOVERED" ||
+    upperType === "SOURCE_DISCOVERED" ||
+    upperType === "SOURCES_EXTRACTED" ||
+    upperType === "SOURCE_EXTRACTED" ||
+    upperType === "DOCUMENTS_RETRIEVED" ||
+    upperType === "APPROVAL_REQUESTED" ||
+    agentLower.includes("mcp");
+
+  const hasContradictionFinding =
+    Boolean(ev.isContradiction) ||
+    upperType === "CONTRADICTION_DETECTED" ||
+    upperType === "WAITING_FOR_CONTRADICTION_APPROVAL" ||
+    Number(payload.contradicted || 0) > 0 ||
+    (Array.isArray(payload.contradictions) && payload.contradictions.length > 0) ||
+    severity === "ERROR" ||
+    upperType === "MCP_TOOL_FAILED" ||
+    upperType === "RUN_FAILED";
+
+  const isContradictionLog =
+    hasContradictionFinding ||
+    upperType.includes("CONTRADICTION") ||
+    agentLower.includes("contradiction");
+
+  let category = "agent_thought";
+  if (isContradictionLog) {
+    category = "contradiction";
+  } else if (isToolCall) {
+    category = "tool_call";
+  }
+
+  let formattedTime = ev.timestamp;
+  if (!formattedTime) {
+    const dt = ev.createdAt ? new Date(ev.createdAt) : new Date();
+    formattedTime = !Number.isNaN(dt.getTime())
+      ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : "Just now";
+  }
+
+  return {
+    ...ev,
+    id: ev.id || `ev-${ev.sequence || fallbackIdx}-${upperType}`,
+    timestamp: formattedTime,
+    agent: agentName,
+    type: category,
+    rawType,
+    isContradiction: hasContradictionFinding,
+    message: ev.message || (typeof payload === "object" ? JSON.stringify(payload) : String(payload || "")),
+    tag: (ev.tag || upperType).replace(/_/g, " "),
+  };
+}
 
 export default function LiveExecutionPage() {
   const params = useParams();
@@ -26,7 +96,11 @@ export default function LiveExecutionPage() {
   const [isAutoScroll, setIsAutoScroll] = useState(true);
   const [approvalFeedback, setApprovalFeedback] = useState("");
   const [approving, setApproving] = useState(false);
+  const [contradictionNotes, setContradictionNotes] = useState("");
+  const [approvingContradictions, setApprovingContradictions] = useState(false);
   const [secondsElapsed, setSecondsElapsed] = useState(0);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const logContainerRef = useRef(null);
 
@@ -78,6 +152,7 @@ export default function LiveExecutionPage() {
           status: runData.status || "RUNNING",
         };
         setRun(resolvedRun);
+        setIsPaused(resolvedRun.status === "PAUSED");
 
         // Calculate initial elapsed seconds if startedAt is available
         if (runData.startedAt || runData.createdAt) {
@@ -98,38 +173,34 @@ export default function LiveExecutionPage() {
         if (eventsData.status === "fulfilled" && Array.isArray(eventsData.value) && eventsData.value.length > 0) {
           const seen = new Set();
           const uniqueEvents = [];
-          for (const ev of eventsData.value) {
+          for (let i = 0; i < eventsData.value.length; i++) {
+            const ev = eventsData.value[i];
             const evId = ev.id || `ev-init-${ev.sequence || uniqueEvents.length}`;
             if (!seen.has(evId)) {
               seen.add(evId);
-              uniqueEvents.push({
-                ...ev,
-                id: evId,
-                agent: ev.agent || ev.agentName || "Worker Swarm",
-                type: ev.type || ev.eventType || "agent_thought",
-                tag: (ev.tag || ev.type || ev.eventType || "UPDATE").toUpperCase().replace(/\./g, "_"),
-              });
+              uniqueEvents.push(normalizeActivityEvent({ ...ev, id: evId }, i));
             }
           }
-          setEvents(uniqueEvents);
+          // Show newest events at the top consistently with live SSE prepends
+          setEvents(uniqueEvents.reverse());
         } else {
           setEvents([
-            {
-              id: "ev-init-1",
-              timestamp: "Just now",
-              agent: "Lead Orchestrator",
-              type: "agent_thought",
-              message: `Initialized autonomous research inquiry for: "${title}". Decomposing hypotheses and defining boundary constraints.`,
-              tag: "FORMULATION",
-            },
-            {
+            normalizeActivityEvent({
               id: "ev-init-2",
-              timestamp: "Just now",
+              timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
               agent: "Literature Explorer",
               type: "tool_call",
               message: `Dispatching multi-vector search queries across indexed scientific registries and authoritative repositories.`,
               tag: "DISCOVERY",
-            },
+            }),
+            normalizeActivityEvent({
+              id: "ev-init-1",
+              timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+              agent: "Lead Orchestrator",
+              type: "agent_thought",
+              message: `Initialized autonomous research inquiry for: "${title}". Decomposing hypotheses and defining boundary constraints.`,
+              tag: "FORMULATION",
+            }),
           ]);
         }
 
@@ -149,22 +220,19 @@ export default function LiveExecutionPage() {
           (event) => {
             if (!event) return;
             const evType = event.type || event.eventType || "";
-            const evAgent = event.agent || event.agentName || "Worker Swarm";
-            const evMessage = event.message || JSON.stringify(event.payload || {});
-            const evTag = (event.tag || evType || "UPDATE").toUpperCase().replace(/\./g, "_");
 
             setEvents((prev) => {
               if (event.id && prev.some((e) => e.id === event.id)) {
                 return prev;
               }
-              const newEntry = {
-                id: event.id || `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-                agent: evAgent,
-                type: evType === "agent.thought" ? "agent_thought" : evType.includes("tool") ? "tool_call" : evType,
-                message: evMessage,
-                tag: evTag,
-              };
+              const newEntry = normalizeActivityEvent(
+                {
+                  ...event,
+                  id: event.id || `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+                },
+                prev.length
+              );
               return [newEntry, ...prev];
             });
 
@@ -190,12 +258,16 @@ export default function LiveExecutionPage() {
             if ((evType === "run_status_changed" || evType === "run.status_changed") && (event.payload?.status || event.payload?.new_status)) {
               const newStatus = event.payload.new_status || event.payload.status;
               setRun((r) => (r ? { ...r, status: newStatus } : null));
+              setIsPaused(newStatus === "PAUSED");
               researchService.getSources(runId).then((res) => {
                 if (Array.isArray(res) && res.length > 0) setSources(res);
               }).catch(() => {});
               researchService.getEvidence(runId).then((res) => {
                 if (Array.isArray(res) && res.length > 0) setEvidence(res);
               }).catch(() => {});
+            } else if (evType === "WAITING_FOR_CONTRADICTION_APPROVAL") {
+              setRun((r) => (r ? { ...r, status: "PAUSED" } : null));
+              setIsPaused(true);
             } else if (evType === "run.completed" || evType === "run_completed") {
               setRun((r) => (r ? { ...r, status: "COMPLETED" } : null));
               researchService.getSources(runId).then((res) => {
@@ -252,14 +324,20 @@ export default function LiveExecutionPage() {
     }
   };
 
-  const handleCancelRun = async () => {
-    if (confirm("Terminate this research run?")) {
-      try {
-        await researchService.cancelRun(runId);
-        setRun((r) => (r ? { ...r, status: "CANCELLED" } : null));
-      } catch {
-        setRun((r) => (r ? { ...r, status: "CANCELLED" } : null));
-      }
+  const handleCancelRun = () => {
+    setShowCancelModal(true);
+  };
+
+  const confirmCancelRun = async () => {
+    setCancelling(true);
+    try {
+      await researchService.cancelRun(runId);
+      setRun((r) => (r ? { ...r, status: "CANCELLED" } : null));
+    } catch {
+      setRun((r) => (r ? { ...r, status: "CANCELLED" } : null));
+    } finally {
+      setCancelling(false);
+      setShowCancelModal(false);
     }
   };
 
@@ -277,21 +355,61 @@ export default function LiveExecutionPage() {
     }
   };
 
+  const handleApproveContradictions = async () => {
+    setApprovingContradictions(true);
+    try {
+      await researchService.resumeRun(runId, {
+        notes: contradictionNotes.trim(),
+        action: "proceed",
+      });
+      setIsPaused(false);
+      setRun((r) => (r ? { ...r, status: "RUNNING" } : null));
+      setContradictionNotes("");
+    } finally {
+      setApprovingContradictions(false);
+    }
+  };
+
   const formatElapsed = (sec) => {
     const mins = String(Math.floor(sec / 60)).padStart(2, "0");
     const s = String(sec % 60).padStart(2, "0");
     return `${mins}m ${s}s`;
   };
 
+  const eventCounts = {
+    all: events.length,
+    agent: events.filter((ev) => ev.type === "agent_thought").length,
+    tool: events.filter((ev) => ev.type === "tool_call").length,
+    contradiction: events.filter((ev) => ev.type === "contradiction").length,
+  };
+
   const filteredEvents = events.filter((ev) => {
     if (activeTab === "all") return true;
     if (activeTab === "agent") return ev.type === "agent_thought";
     if (activeTab === "tool") return ev.type === "tool_call";
-    if (activeTab === "contradiction") return ev.isContradiction || ev.type === "error";
+    if (activeTab === "contradiction") return ev.type === "contradiction";
     return true;
   });
 
   const isWaitingApproval = run?.status === "WAITING_FOR_APPROVAL";
+
+  // Check if run is paused specifically at the Contradiction Human Gate (events are newest-first)
+  const latestGateEvent = events.find((ev) => {
+    const t = (ev.rawType || ev.type || "").toUpperCase().replace(/\./g, "_");
+    return (
+      t === "WAITING_FOR_CONTRADICTION_APPROVAL" ||
+      t === "CONTRADICTION_APPROVED" ||
+      t === "RUN_RESUMED"
+    );
+  });
+  const isWaitingContradictionGate =
+    run?.status === "PAUSED" &&
+    latestGateEvent &&
+    (latestGateEvent.rawType || "").toUpperCase().replace(/\./g, "_") ===
+      "WAITING_FOR_CONTRADICTION_APPROVAL";
+  const gateContradictions = Array.isArray(latestGateEvent?.payload?.contradictions)
+    ? latestGateEvent.payload.contradictions
+    : [];
 
   // Dynamic Pipeline Stages based on current run status
   const stageInfo = (() => {
@@ -591,6 +709,76 @@ export default function LiveExecutionPage() {
         </div>
       </header>
 
+      {/* Contradiction Human Gate Approval Card */}
+      {isWaitingContradictionGate && (
+        <section className="bg-rose-50/80 border border-rose-200 rounded-xl p-6 sm:p-8 shadow-xs flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="material-symbols-outlined text-rose-700 text-xl">gavel</span>
+              <h3 className="font-serif text-lg text-neutral-900 font-medium">
+                Contradiction Human Gate: Review Required
+              </h3>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-rose-100 text-rose-800">
+              {gateContradictions.length} CONFLICT{gateContradictions.length === 1 ? "" : "S"} DETECTED
+            </span>
+          </div>
+
+          <p className="text-sm text-neutral-700 max-w-3xl leading-relaxed">
+            Human Gate Approval is enabled for this workspace. Execution paused because conflicting claims or metrics were detected across sources. Review the divergence below and optionally instruct the synthesizer before continuing.
+          </p>
+
+          {gateContradictions.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+              {gateContradictions.slice(0, 4).map((item, idx) => (
+                <div
+                  key={idx}
+                  className="bg-white border border-rose-200/80 rounded-lg p-3.5 text-xs flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-neutral-900">
+                      {item.topic || `Conflict #${idx + 1}`}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-mono text-[10px]">
+                      {item.severity || "MEDIUM"}
+                    </span>
+                  </div>
+                  <p className="text-neutral-600 leading-relaxed">
+                    <span className="font-medium text-neutral-800">Claim A:</span> {item.claim_a}
+                    {item.source_a ? <span className="text-neutral-400"> ({item.source_a})</span> : null}
+                  </p>
+                  <p className="text-neutral-600 leading-relaxed">
+                    <span className="font-medium text-neutral-800">Claim B:</span> {item.claim_b}
+                    {item.source_b ? <span className="text-neutral-400"> ({item.source_b})</span> : null}
+                  </p>
+                  {item.nature_of_conflict && (
+                    <p className="text-[11px] text-rose-700 pt-0.5">{item.nature_of_conflict}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
+            <input
+              type="text"
+              value={contradictionNotes}
+              onChange={(e) => setContradictionNotes(e.target.value)}
+              placeholder="Optional synthesis guidance (e.g., Prioritize peer-reviewed 2024 source over blog estimate)..."
+              className="flex-1 w-full px-4 py-2.5 bg-white rounded-lg border border-neutral-300 text-sm text-neutral-900 focus:outline-none focus:border-neutral-900 placeholder:text-neutral-400 shadow-xs"
+            />
+            <button
+              type="button"
+              disabled={approvingContradictions}
+              onClick={handleApproveContradictions}
+              className="w-full sm:w-auto px-6 py-2.5 rounded-lg bg-neutral-900 text-white text-sm font-medium hover:bg-neutral-800 transition-all shadow-xs shrink-0 disabled:opacity-60"
+            >
+              {approvingContradictions ? "Resuming..." : "Approve & Continue Synthesis"}
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Human-in-the-Loop Approval Card */}
       {isWaitingApproval && (
         <section className="bg-amber-50/70 border border-amber-200 rounded-xl p-6 sm:p-8 shadow-xs flex flex-col gap-4">
@@ -786,24 +974,33 @@ export default function LiveExecutionPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1 bg-neutral-100 p-1 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 bg-neutral-100 p-1 rounded-lg">
               {[
-                { id: "all", label: "All" },
-                { id: "agent", label: "Agent Thoughts" },
-                { id: "tool", label: "Tool Calls" },
-                { id: "contradiction", label: "Contradictions" },
+                { id: "all", label: "All", count: eventCounts.all },
+                { id: "agent", label: "Agent Thoughts", count: eventCounts.agent },
+                { id: "tool", label: "Tool Calls", count: eventCounts.tool },
+                { id: "contradiction", label: "Contradictions", count: eventCounts.contradiction },
               ].map((f) => (
                 <button
                   key={f.id}
                   type="button"
                   onClick={() => setActiveTab(f.id)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all flex items-center gap-1.5 ${
                     activeTab === f.id
                       ? "bg-white text-neutral-900 shadow-xs"
                       : "text-neutral-500 hover:text-neutral-900"
                   }`}
                 >
-                  {f.label}
+                  <span>{f.label}</span>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                      activeTab === f.id
+                        ? "bg-neutral-100 text-neutral-700"
+                        : "bg-neutral-200/70 text-neutral-500"
+                    }`}
+                  >
+                    {f.count}
+                  </span>
                 </button>
               ))}
             </div>
@@ -827,37 +1024,66 @@ export default function LiveExecutionPage() {
           ref={logContainerRef}
           className="space-y-3 max-h-72 overflow-y-auto pr-2"
         >
-          {filteredEvents.map((ev, index) => (
-            <div
-              key={`${ev.id || "ev"}-${index}`}
-              className={`p-3.5 rounded-lg border text-sm transition-all flex items-start gap-4 ${
-                ev.isContradiction
-                  ? "bg-red-50/60 border-red-200 text-neutral-900"
-                  : "bg-neutral-50/40 border-neutral-100 text-neutral-700"
-              }`}
-            >
-              <span className="font-mono text-xs text-neutral-400 shrink-0 pt-0.5">
-                {ev.timestamp}
-              </span>
-              <span
-                className={`font-mono text-xs font-medium px-2 py-0.5 rounded shrink-0 ${
+          {filteredEvents.length === 0 ? (
+            <div className="py-10 text-center text-xs text-neutral-400 font-mono">
+              {activeTab === "contradiction"
+                ? "No contradictions or errors flagged in this run."
+                : activeTab === "tool"
+                ? "No MCP tool calls recorded yet."
+                : activeTab === "agent"
+                ? "No agent reasoning events recorded yet."
+                : "Awaiting live execution telemetry..."}
+            </div>
+          ) : (
+            filteredEvents.map((ev, index) => (
+              <div
+                key={`${ev.id || "ev"}-${index}`}
+                className={`p-3.5 rounded-lg border text-sm transition-all flex items-start gap-4 ${
                   ev.isContradiction
-                    ? "bg-red-100 text-red-800"
-                    : "bg-neutral-200/70 text-neutral-700"
+                    ? "bg-red-50/60 border-red-200 text-neutral-900"
+                    : ev.type === "tool_call"
+                    ? "bg-teal-50/30 border-teal-100 text-neutral-700"
+                    : "bg-neutral-50/40 border-neutral-100 text-neutral-700"
                 }`}
               >
-                {ev.agent}
-              </span>
-              <p className="flex-1 text-xs sm:text-sm leading-relaxed">{ev.message}</p>
-              {ev.tag && (
-                <span className="text-[10px] font-mono text-neutral-400 shrink-0 uppercase">
-                  {ev.tag}
+                <span className="font-mono text-xs text-neutral-400 shrink-0 pt-0.5">
+                  {ev.timestamp}
                 </span>
-              )}
-            </div>
-          ))}
+                <span
+                  className={`font-mono text-xs font-medium px-2 py-0.5 rounded shrink-0 ${
+                    ev.isContradiction
+                      ? "bg-red-100 text-red-800"
+                      : ev.type === "tool_call"
+                      ? "bg-teal-100/70 text-teal-800"
+                      : "bg-neutral-200/70 text-neutral-700"
+                  }`}
+                >
+                  {ev.agent}
+                </span>
+                <p className="flex-1 text-xs sm:text-sm leading-relaxed">{ev.message}</p>
+                {ev.tag && (
+                  <span className="text-[10px] font-mono text-neutral-400 shrink-0 uppercase">
+                    {ev.tag}
+                  </span>
+                )}
+              </div>
+            ))
+          )}
         </div>
       </section>
+
+      <ConfirmModal
+        open={showCancelModal}
+        title="Terminate Research Run"
+        description="Are you sure you want to cancel this active research run? Any in-progress agent workers will be halted."
+        itemLabel={run?.title || run?.question || `Run #${runId.slice(0, 8)}`}
+        confirmLabel="Terminate Run"
+        cancelLabel="Keep Running"
+        variant="warning"
+        loading={cancelling}
+        onConfirm={confirmCancelRun}
+        onCancel={() => !cancelling && setShowCancelModal(false)}
+      />
     </div>
   );
 }

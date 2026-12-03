@@ -7,6 +7,7 @@ performs citation verification, coverage analysis, and provenance validation.
 import os
 import re
 import io
+from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -77,8 +78,17 @@ class ReportExportService:
             ])
             for c in sorted(citations, key=lambda x: x.get("citationNumber", 0)):
                 num = c.get("citationNumber", 0)
-                claim = (c.get("citationText") or c.get("claim", {}).get("claim") or "General Reference").replace("|", "\\|")
-                quote = (c.get("evidence", {}).get("supportingQuote") or "Direct source citation").replace("|", "\\|")
+                claim = (
+                    c.get("citationText")
+                    or c.get("claimText")
+                    or (c.get("claim") or {}).get("claim")
+                    or "General Reference"
+                ).replace("|", "\\|")
+                quote = (
+                    c.get("evidenceQuote")
+                    or (c.get("evidence") or {}).get("supportingQuote")
+                    or "Direct source citation"
+                ).replace("|", "\\|")
                 locator = c.get("locator") or c.get("anchor") or "N/A"
                 lines.append(f"| [{num}] | {claim} | {quote} | `{locator}` |")
         else:
@@ -348,6 +358,26 @@ class ReportExportService:
             textColor=colors.HexColor("#1e293b"),
             spaceAfter=8,
         )
+        bullet_style = ParagraphStyle(
+            "DocBullet",
+            parent=body_style,
+            leftIndent=14,
+            firstLineIndent=-8,
+            spaceAfter=4,
+        )
+        quote_style = ParagraphStyle(
+            "DocQuote",
+            parent=body_style,
+            fontSize=9.5,
+            leading=13.5,
+            leftIndent=10,
+            rightIndent=8,
+            textColor=colors.HexColor("#334155"),
+            backColor=colors.HexColor("#f8fafc"),
+            borderPadding=8,
+            spaceBefore=6,
+            spaceAfter=10,
+        )
         summary_style = ParagraphStyle(
             "DocSummary",
             parent=styles["Normal"],
@@ -356,46 +386,237 @@ class ReportExportService:
             textColor=colors.HexColor("#0f172a"),
             backColor=colors.HexColor("#f1f5f9"),
             borderPadding=10,
-            spaceAfter=12,
+            spaceBefore=6,
+            spaceAfter=14,
         )
+        cell_style = ParagraphStyle(
+            "TableCell",
+            parent=body_style,
+            fontSize=8.5,
+            leading=11.5,
+            spaceAfter=0,
+        )
+        cell_header_style = ParagraphStyle(
+            "TableHeaderCell",
+            parent=cell_style,
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            textColor=colors.HexColor("#0f172a"),
+        )
+
+        # Normalize Unicode glyphs unsupported by ReportLab's WinAnsi Helvetica (prevents black square tofu)
+        unicode_map = str.maketrans({
+            "\u2010": "-",
+            "\u2011": "-",
+            "\u2012": "-",
+            "\u2212": "-",
+            "\ufe63": "-",
+            "\uff0d": "-",
+            "\u00ad": "",
+            "\u200b": "",
+            "\u200c": "",
+            "\u200d": "",
+            "\ufeff": "",
+            "\u202f": " ",
+            "\u00a0": " ",
+            "\u2192": "->",
+            "\u2190": "<-",
+            "\u2248": "~",
+            "\u2264": "<=",
+            "\u2265": ">=",
+            "\u2260": "!=",
+            "\u00d7": "x",
+        })
+
+        def _sanitize_pdf_text(raw: Any) -> str:
+            text = str(raw or "").translate(unicode_map)
+            return text.encode("cp1252", errors="replace").decode("cp1252")
+
+        def _md_to_rml(raw: str) -> str:
+            text = _sanitize_pdf_text(raw)
+            # Extract markdown links before xml_escape
+            links: List[Tuple[str, str]] = []
+
+            def _save_link(match: re.Match) -> str:
+                label = _sanitize_pdf_text(match.group(1))
+                href = _sanitize_pdf_text(match.group(2)).strip()
+                token = f"__LINK_{len(links)}__"
+                links.append((label, href))
+                return token
+
+            text = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _save_link, text)
+            safe = xml_escape(text)
+            safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", safe)
+            safe = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"<i>\1</i>", safe)
+            safe = re.sub(r"`([^`]+)`", r"<font name='Courier'>\1</font>", safe)
+            for idx, (label, href) in enumerate(links):
+                escaped_href = xml_escape(href, {'"': "&quot;"})
+                escaped_label = xml_escape(label)
+                safe = safe.replace(
+                    f"__LINK_{idx}__",
+                    f"<a href=\"{escaped_href}\" color=\"#006972\"><u>{escaped_label}</u></a>",
+                )
+            return safe.replace("\n", "<br/>")
 
         story = []
 
         # Document Header
-        title = report.get("title", "Research Report")
-        story.append(Paragraph(title, title_style))
-        created_at = str(report.get("createdAt") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
+        title = _sanitize_pdf_text(report.get("title") or "Research Report")
+        story.append(Paragraph(xml_escape(title), title_style))
+        created_at = _sanitize_pdf_text(
+            report.get("createdAt") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        )
         story.append(
             Paragraph(
-                f"Generated: {created_at}  |  Version: {report.get('version', 1)}  |  Report ID: {report_id}",
+                xml_escape(f"Generated: {created_at}  |  Version: {report.get('version', 1)}  |  Report ID: {report_id}"),
                 meta_style,
             )
         )
-        story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#cbd5e1"), spaceAfter=12))
+        story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#cbd5e1"), spaceAfter=14))
 
-        # Executive Summary
+        content = str(report.get("contentMarkdown") or "")
+        # Strip duplicate leading title / generated timestamp if body already includes them
+        body_lines = content.splitlines()
+        while body_lines and not body_lines[0].strip():
+            body_lines.pop(0)
+        if body_lines and body_lines[0].strip().startswith("# "):
+            body_lines.pop(0)
+            while body_lines and (
+                not body_lines[0].strip()
+                or body_lines[0].strip().lower().startswith("*generated by")
+            ):
+                body_lines.pop(0)
+
+        body_has_exec_summary = bool(re.search(r"(?im)^##\s+executive\s+summary\b", "\n".join(body_lines)))
+
+        # Executive Summary (only emit standalone box if markdown body doesn't already include it)
         summary = report.get("executiveSummary")
-        if summary:
+        if summary and not body_has_exec_summary:
             story.append(Paragraph("Executive Summary", h1_style))
-            story.append(Paragraph(summary, summary_style))
+            story.append(Spacer(1, 6))
+            story.append(Paragraph(xml_escape(_sanitize_pdf_text(summary)), summary_style))
 
-        # Main Body - parse Markdown
-        content = report.get("contentMarkdown", "")
-        for block in content.split("\n\n"):
-            block = block.strip()
-            if not block:
+        # Line-by-line Markdown parser supporting headings, HR, tables, blockquotes, and lists
+        def _flush_table(rows: List[List[str]]) -> None:
+            if not rows:
+                return
+            num_cols = max(len(r) for r in rows)
+            normalized = []
+            for r_idx, r in enumerate(rows):
+                padded = r + [""] * (num_cols - len(r))
+                st = cell_header_style if r_idx == 0 else cell_style
+                normalized.append([Paragraph(_md_to_rml(cell), st) for cell in padded])
+
+            avail_width = letter[0] - 108  # 504 pt
+            if num_cols == 3:
+                col_widths = [155, 95, avail_width - 250]
+            else:
+                col_widths = [avail_width / num_cols] * num_cols
+
+            tbl = Table(normalized, colWidths=col_widths, repeatRows=1)
+            tbl.setStyle(
+                TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                ])
+            )
+            story.append(Spacer(1, 4))
+            story.append(tbl)
+            story.append(Spacer(1, 10))
+
+        para_buf: List[str] = []
+        quote_buf: List[str] = []
+        table_buf: List[List[str]] = []
+
+        def _flush_para() -> None:
+            if para_buf:
+                story.append(Paragraph(_md_to_rml(" ".join(para_buf)), body_style))
+                para_buf.clear()
+
+        def _flush_quote() -> None:
+            if quote_buf:
+                story.append(Spacer(1, 4))
+                story.append(Paragraph(_md_to_rml("\n".join(quote_buf)), quote_style))
+                quote_buf.clear()
+
+        def _flush_all_tables() -> None:
+            if table_buf:
+                _flush_table(table_buf)
+                table_buf.clear()
+
+        for raw_line in body_lines:
+            stripped = raw_line.strip()
+
+            if not stripped:
+                _flush_para()
+                _flush_quote()
+                _flush_all_tables()
                 continue
 
-            # Strip markdown markup for PDF formatting
-            clean_text = block.replace("<", "&lt;").replace(">", "&gt;")
-            if clean_text.startswith("### "):
-                story.append(Paragraph(clean_text[4:].strip(), h2_style))
-            elif clean_text.startswith("## "):
-                story.append(Paragraph(clean_text[3:].strip(), h1_style))
-            elif clean_text.startswith("# "):
-                story.append(Paragraph(clean_text[2:].strip(), h1_style))
+            # Horizontal rule
+            if stripped in ("---", "***", "___"):
+                _flush_para()
+                _flush_quote()
+                _flush_all_tables()
+                story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#cbd5e1"), spaceBefore=6, spaceAfter=10))
+                continue
+
+            # Markdown table row
+            if stripped.startswith("|") and stripped.endswith("|"):
+                _flush_para()
+                _flush_quote()
+                cells = [c.strip() for c in stripped.strip("|").split("|")]
+                # Skip alignment row like | :--- | :---: |
+                if all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells if c):
+                    continue
+                table_buf.append(cells)
+                continue
             else:
-                story.append(Paragraph(clean_text, body_style))
+                _flush_all_tables()
+
+            # Blockquote
+            if stripped.startswith(">"):
+                _flush_para()
+                quote_buf.append(stripped.lstrip(">").strip())
+                continue
+            else:
+                _flush_quote()
+
+            # Headings
+            if stripped.startswith("### "):
+                _flush_para()
+                story.append(Paragraph(_md_to_rml(stripped[4:].strip()), h2_style))
+                continue
+            if stripped.startswith("## "):
+                _flush_para()
+                story.append(Paragraph(_md_to_rml(stripped[3:].strip()), h1_style))
+                continue
+            if stripped.startswith("# "):
+                _flush_para()
+                story.append(Paragraph(_md_to_rml(stripped[2:].strip()), h1_style))
+                continue
+
+            # Bullet / numbered list item
+            if re.match(r"^[-*]\s+", stripped):
+                _flush_para()
+                item_text = re.sub(r"^[-*]\s+", "", stripped)
+                story.append(Paragraph(f"&bull; {_md_to_rml(item_text)}", bullet_style))
+                continue
+            if re.match(r"^\d+\.\s+", stripped):
+                _flush_para()
+                story.append(Paragraph(_md_to_rml(stripped), bullet_style))
+                continue
+
+            para_buf.append(stripped)
+
+        _flush_para()
+        _flush_quote()
+        _flush_all_tables()
 
         # References & Citations
         story.append(Spacer(1, 14))
@@ -405,12 +626,26 @@ class ReportExportService:
             table_data = [["#", "Claim / Statement", "Supporting Evidence", "Source Locator"]]
             for c in sorted(citations, key=lambda x: x.get("citationNumber", 0)):
                 num = str(c.get("citationNumber", ""))
-                claim_txt = str(c.get("citationText") or c.get("claim", {}).get("claim") or "General Citation")[:70]
-                ev_txt = str(c.get("evidence", {}).get("supportingQuote") or "Direct source citation")[:80]
-                loc_txt = str(c.get("locator") or c.get("anchor") or "N/A")[:30]
-                table_data.append([num, claim_txt, ev_txt, loc_txt])
+                claim_txt = _sanitize_pdf_text(
+                    c.get("citationText")
+                    or c.get("claimText")
+                    or (c.get("claim") or {}).get("claim")
+                    or "General Citation"
+                )[:140]
+                ev_txt = _sanitize_pdf_text(
+                    c.get("evidenceQuote")
+                    or (c.get("evidence") or {}).get("supportingQuote")
+                    or "Direct source citation"
+                )[:160]
+                loc_txt = _sanitize_pdf_text(c.get("locator") or c.get("anchor") or "N/A")[:80]
+                table_data.append([
+                    num,
+                    Paragraph(xml_escape(claim_txt), cell_style),
+                    Paragraph(xml_escape(ev_txt), cell_style),
+                    Paragraph(xml_escape(loc_txt), cell_style),
+                ])
 
-            col_widths = [24, 180, 200, 100]
+            col_widths = [24, 175, 195, 110]
             t = Table(table_data, colWidths=col_widths, repeatRows=1)
             t.setStyle(
                 TableStyle([

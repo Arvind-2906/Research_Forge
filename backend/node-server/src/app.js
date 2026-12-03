@@ -4,6 +4,8 @@ import { toNodeHandler } from "better-auth/node";
 import { config } from "./config/index.js";
 import { logger } from "./utils/logger.js";
 import { auth } from "./auth/index.js";
+import tokenRouter from "./auth/tokenRoutes.js";
+import { clearAuthTokenCookies } from "./auth/tokens.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { generalLimiter, authLimiter } from "./middleware/rateLimiter.js";
 
@@ -22,6 +24,7 @@ import analyticsRouter from "./routes/analyticsRoutes.js";
 import mcpRouter from "./routes/mcpRoutes.js";
 
 const app = express();
+app.set("json replacer", (_key, value) => (typeof value === "bigint" ? Number(value) : value));
 
 // CORS configuration
 app.use(
@@ -33,6 +36,15 @@ app.use(
 
 // Better Auth API routes (must be mounted before express.json body parser)
 app.use("/api/auth", authLimiter);
+
+// Short-lived Access Token & bounded Refresh Token lifecycle routes
+app.use("/api/auth/token", tokenRouter);
+
+// Clear custom access/refresh cookies on Better Auth sign-out
+app.post("/api/auth/sign-out", (req, res, next) => {
+  clearAuthTokenCookies(res);
+  next();
+});
 
 // Direct OAuth redirect initiator (GET /api/auth/oauth/:provider)
 app.get("/api/auth/oauth/:provider", async (req, res, next) => {

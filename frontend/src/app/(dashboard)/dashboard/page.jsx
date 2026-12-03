@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { researchService } from "../../../services/researchService";
 import { analyticsService } from "../../../services/analyticsService";
 import { useWorkspace } from "../../../context/WorkspaceContext";
+import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -321,7 +322,7 @@ export default function DashboardPage() {
                           {runTitle}
                         </span>
                         <span className="text-xs text-neutral-400 font-mono-meta">
-                          {Array.isArray(r.domains) ? r.domains[0] : r.domain || "General Science"} · {r.sourcesCount || 0} sources · {r.timeAgo || "Recently"}
+                          {Array.isArray(r.domains) ? r.domains[0] : r.domain || "General Science"} · {r.sourcesCount || 0} sources · {formatResearchTimestamp(r.createdAt || r.startedAt || r.updatedAt)}
                         </span>
                       </div>
                       <span className="px-2.5 py-1 rounded-md text-[10px] font-mono-meta font-medium uppercase tracking-wider bg-neutral-100 text-neutral-600 group-hover:bg-[#006972]/10 group-hover:text-[#006972] transition-colors shrink-0">

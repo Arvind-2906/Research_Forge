@@ -1,55 +1,153 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { projectService } from "../../../../services/projectService";
 import { researchService } from "../../../../services/researchService";
+import { documentService } from "../../../../services/documentService";
+import { formatResearchTimestamp } from "../../../../lib/utils/dateFormat";
+import ConfirmModal from "../../../../components/ui/ConfirmModal";
 
 export default function ProjectDetailsPage() {
   const params = useParams();
-  const projectId = params?.projectId || "proj-01";
+  const router = useRouter();
+  const projectId = params?.projectId || "";
 
   const [project, setProject] = useState(null);
   const [runs, setRuns] = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [activeTab, setActiveTab] = useState("runs"); // runs | docs | overview
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const [showDeleteProjectModal, setShowDeleteProjectModal] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+
+  const [deleteRunTarget, setDeleteRunTarget] = useState(null);
+  const [deletingRun, setDeletingRun] = useState(false);
+
+  const [deleteDocTarget, setDeleteDocTarget] = useState(null);
+  const [deletingDoc, setDeletingDoc] = useState(false);
+
+  const loadProjectDetails = useCallback(async () => {
+    if (!projectId) return;
+    setLoading(true);
+    setNotFound(false);
+    try {
+      const [projRes, runsRes, docsRes] = await Promise.allSettled([
+        projectService.getById(projectId),
+        researchService.listRuns({ projectId, limit: 50 }),
+        projectService.getDocuments(projectId, 50),
+      ]);
+
+      if (projRes.status === "fulfilled" && projRes.value) {
+        setProject(projRes.value);
+      } else {
+        setProject(null);
+        setNotFound(true);
+      }
+
+      if (runsRes.status === "fulfilled") {
+        const list = runsRes.value?.data || runsRes.value?.items || [];
+        setRuns(Array.isArray(list) ? list : []);
+      } else {
+        setRuns([]);
+      }
+
+      if (docsRes.status === "fulfilled") {
+        setDocuments(Array.isArray(docsRes.value) ? docsRes.value : []);
+      } else {
+        setDocuments([]);
+      }
+    } catch (err) {
+      console.warn("Failed to load project details:", err);
+      setNotFound(true);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
 
   useEffect(() => {
-    async function loadProjectDetails() {
-      try {
-        const [projRes, runsRes] = await Promise.allSettled([
-          projectService.getById(projectId),
-          researchService.listRuns({ projectId }),
-        ]);
-
-        if (projRes.status === "fulfilled" && projRes.value) {
-          setProject(projRes.value);
-        } else {
-          setProject({
-            id: projectId,
-            name: "AI in Healthcare & Clinical Precedents",
-            domain: "Bio-Informatics & FDA Law",
-            description:
-              "Autonomous extraction and triangulation of 510(k) clearances, clinical trial cohort efficacy, and SaMD adaptive software regulation across peer-reviewed and FDA corpora.",
-            lead: "Dr. David Ross",
-            corpusCount: 412,
-            createdAt: "Oct 14, 2024",
-          });
-        }
-
-        if (runsRes.status === "fulfilled") {
-          const list = runsRes.value?.data || runsRes.value?.items || [];
-          setRuns(Array.isArray(list) ? list : []);
-        } else {
-          setRuns([]);
-        }
-      } catch (err) {
-        console.warn("Failed to load project details:", err);
-      }
-    }
-
     loadProjectDetails();
-  }, [projectId]);
+  }, [loadProjectDetails]);
+
+  const handleConfirmDeleteProject = async () => {
+    setDeletingProject(true);
+    setErrorMsg("");
+    try {
+      await projectService.delete(projectId);
+      router.push("/projects");
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to delete project.");
+      setShowDeleteProjectModal(false);
+    } finally {
+      setDeletingProject(false);
+    }
+  };
+
+  const handleConfirmDeleteRun = async () => {
+    if (!deleteRunTarget) return;
+    setDeletingRun(true);
+    setErrorMsg("");
+    try {
+      await researchService.deleteRun(deleteRunTarget.id);
+      setRuns((prev) => prev.filter((r) => r.id !== deleteRunTarget.id));
+      setDeleteRunTarget(null);
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to delete research run.");
+    } finally {
+      setDeletingRun(false);
+    }
+  };
+
+  const handleConfirmDeleteDoc = async () => {
+    if (!deleteDocTarget) return;
+    setDeletingDoc(true);
+    setErrorMsg("");
+    try {
+      await documentService.delete(deleteDocTarget.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== deleteDocTarget.id));
+      setDeleteDocTarget(null);
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to delete document.");
+    } finally {
+      setDeletingDoc(false);
+    }
+  };
+
+  const projectTitle = project?.title || project?.name || "Untitled Project";
+  const totalRunSources = runs.reduce((sum, r) => sum + (Number(r.sourcesCount) || 0), 0);
+  const totalSources = Math.max(project?.sourcesCount ?? 0, totalRunSources + documents.length);
+
+  if (loading) {
+    return (
+      <div className="flex flex-col w-full space-y-6 animate-pulse py-6">
+        <div className="h-6 w-48 bg-neutral-200 rounded" />
+        <div className="h-10 w-2/3 bg-neutral-200 rounded" />
+        <div className="h-44 bg-neutral-100 rounded-2xl border border-neutral-200/70" />
+      </div>
+    );
+  }
+
+  if (notFound || !project) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[50vh] text-center gap-4">
+        <span className="material-symbols-outlined text-4xl text-neutral-300">folder_off</span>
+        <h1 className="font-serif text-3xl text-neutral-900">Project Not Found</h1>
+        <p className="text-sm text-neutral-500 font-light max-w-md">
+          This research project does not exist or has already been deleted.
+        </p>
+        <Link
+          href="/projects"
+          className="px-5 py-2.5 rounded-xl bg-neutral-900 text-white text-xs font-semibold hover:bg-neutral-800 transition-colors"
+        >
+          Back to Research Projects
+        </Link>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col w-full space-y-10">
@@ -68,7 +166,15 @@ export default function ProjectDetailsPage() {
             <span className="text-teal-700 font-medium">#{projectId.slice(0, 8)}</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowDeleteProjectModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50/50 transition-all shadow-xs"
+            >
+              <span className="material-symbols-outlined text-base">delete</span>
+              <span>Delete Project</span>
+            </button>
             <Link
               href="/knowledge-base"
               className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
@@ -89,35 +195,51 @@ export default function ProjectDetailsPage() {
         <div className="max-w-4xl space-y-3">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
-              {project?.domain || "Bio-Informatics"}
+              {project.domain || project.status || "ACTIVE"}
             </span>
             <span className="text-xs text-neutral-400 font-mono">
-              Created {project?.createdAt || "Oct 2024"}
+              Created {formatResearchTimestamp(project.createdAt)}
             </span>
           </div>
 
           <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl text-neutral-900 font-normal tracking-tight leading-tight">
-            {project?.name || "AI in Healthcare & Clinical Precedents"}
+            {projectTitle}
           </h1>
 
           <p className="text-base sm:text-lg text-neutral-600 font-light leading-relaxed">
-            {project?.description ||
-              "Autonomous extraction and triangulation of 510(k) clearances, clinical trial cohort efficacy, and SaMD adaptive software regulation across peer-reviewed and FDA corpora."}
+            {project.description || "Dedicated research project and multi-agent inquiry workspace."}
           </p>
 
           <div className="flex flex-wrap items-center gap-4 pt-2 text-xs font-mono text-neutral-500">
-            <span>Lead: {project?.lead || "Dr. David Ross"}</span>
+            <span>Lead: {project.createdBy?.name || project.createdBy?.email || "Workspace Owner"}</span>
             <span>·</span>
-            <span>{project?.corpusCount || 412} Corpus Documents Indexed</span>
+            <span>{runs.length} {runs.length === 1 ? "Run" : "Runs"}</span>
+            <span>·</span>
+            <span>{totalSources} {totalSources === 1 ? "Source" : "Sources"}</span>
+            <span>·</span>
+            <span>{documents.length} Corpus {documents.length === 1 ? "Document" : "Documents"}</span>
           </div>
         </div>
       </header>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg("")}
+            className="font-bold opacity-70 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-neutral-200">
         {[
           { id: "runs", label: "Research Runs", count: runs.length },
-          { id: "docs", label: "Corpus Documents", count: project?.corpusCount || 412 },
+          { id: "docs", label: "Corpus Documents", count: documents.length },
           { id: "overview", label: "Project Overview" },
         ].map((tab) => {
           const active = activeTab === tab.id;
@@ -128,8 +250,8 @@ export default function ProjectDetailsPage() {
               onClick={() => setActiveTab(tab.id)}
               className={`px-4 py-3 text-sm font-medium transition-all border-b-2 flex items-center gap-2 ${
                 active
-                  ? "border-neutral-900 text-neutral-900"
-                  : "border-transparent text-neutral-500 hover:text-neutral-900"
+                ? "border-neutral-900 text-neutral-900"
+                : "border-transparent text-neutral-500 hover:text-neutral-900"
               }`}
             >
               <span>{tab.label}</span>
@@ -154,55 +276,71 @@ export default function ProjectDetailsPage() {
                 Launch a research run configured to this project to track hypotheses and evidence here.
               </p>
               <Link
-                href="/research/new"
+                href={`/research/new?projectId=${projectId}`}
                 className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#121316] text-white text-xs font-medium hover:bg-neutral-800 transition-colors"
               >
                 + Launch Research
               </Link>
             </div>
           ) : (
-            runs.map((r) => (
-              <div
-                key={r.id}
-                className="p-6 sm:p-8 hover:bg-neutral-50/50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-6"
-              >
-                <div className="space-y-2 min-w-0">
-                  <Link
-                    href={r.status === "RUNNING" ? `/research/${r.id}` : `/reports/${r.id}`}
-                    className="font-serif text-xl text-neutral-900 hover:text-teal-800 transition-colors font-normal block leading-snug"
-                  >
-                    {r.title || r.query}
-                  </Link>
-                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-neutral-400">
-                    <span>{r.sourcesCount || 0} sources</span>
-                    <span>·</span>
-                    <span>{r.claimsCount || 0} claims</span>
-                    <span>·</span>
-                    <span className="text-teal-700 font-medium">Confidence: {r.confidence ? `${r.confidence}%` : r.status === "COMPLETED" ? "96.0%" : "--"}</span>
-                    <span>·</span>
-                    <span>{r.date || "Recently"}</span>
+            runs.map((r) => {
+              const isFinished = r.status === "COMPLETED";
+              const targetHref = isFinished ? `/reports/${r.id}` : `/research/${r.id}`;
+
+              return (
+                <div
+                  key={r.id}
+                  className="p-6 sm:p-8 hover:bg-neutral-50/50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-6"
+                >
+                  <div className="space-y-2 min-w-0">
+                    <Link
+                      href={targetHref}
+                      className="font-serif text-xl text-neutral-900 hover:text-teal-800 transition-colors font-normal block leading-snug"
+                    >
+                      {r.title || r.question || r.query}
+                    </Link>
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-neutral-400">
+                      <span>{r.sourcesCount || 0} sources</span>
+                      <span>·</span>
+                      <span>{r.claimsCount || 0} claims</span>
+                      <span>·</span>
+                      <span className="text-teal-700 font-medium">
+                        Confidence: {r.confidence ? `${r.confidence}%` : "--"}
+                      </span>
+                      <span>·</span>
+                      <span>{formatResearchTimestamp(r.createdAt || r.date || r.updatedAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
+                        isFinished
+                          ? "bg-neutral-100 text-neutral-700"
+                          : "bg-teal-50 text-teal-800 border border-teal-200/60"
+                      }`}
+                    >
+                      {r.status || "RUNNING"}
+                    </span>
+                    <Link
+                      href={targetHref}
+                      className="px-4 py-2 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors shadow-xs"
+                    >
+                      {isFinished ? "View Dossier" : "Monitor Run"}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteRunTarget(r)}
+                      className="p-2 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                      title="Delete research run"
+                      aria-label="Delete research run"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">delete</span>
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex items-center gap-3 shrink-0">
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
-                      r.status === "COMPLETED"
-                        ? "bg-neutral-100 text-neutral-700"
-                        : "bg-teal-50 text-teal-800 border border-teal-200/60"
-                    }`}
-                  >
-                    {r.status || "Completed"}
-                  </span>
-                  <Link
-                    href={r.status === "RUNNING" ? `/research/${r.id}` : `/reports/${r.id}`}
-                    className="px-4 py-2 rounded-lg bg-neutral-900 text-white text-xs font-medium hover:bg-neutral-800 transition-colors shadow-xs"
-                  >
-                    {r.status === "RUNNING" ? "Monitor Run" : "View Dossier"}
-                  </Link>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -212,18 +350,48 @@ export default function ProjectDetailsPage() {
         <div className="bg-white p-8 sm:p-10 rounded-2xl border border-neutral-200/80 shadow-xs space-y-6">
           <div className="flex items-center justify-between">
             <h3 className="font-serif text-xl text-neutral-900 font-normal">
-              Indexed Corpus Documents
+              Indexed Corpus Documents ({documents.length})
             </h3>
             <Link
               href="/knowledge-base"
               className="text-xs font-mono text-teal-700 hover:underline font-medium"
             >
-              Open Full Knowledge Base →
+              Open Knowledge Base →
             </Link>
           </div>
-          <p className="text-sm text-neutral-600 leading-relaxed max-w-3xl">
-            This project contains {project?.corpusCount || 412} normalized medical and regulatory preprints, 510(k) summary PDFs, and clinical trial cohorts indexed for fast retrieval.
-          </p>
+
+          {documents.length === 0 ? (
+            <p className="text-sm text-neutral-500 font-light">
+              No documents have been attached directly to this project yet. Upload documents in Knowledge Base under a research run to index them here.
+            </p>
+          ) : (
+            <div className="divide-y divide-neutral-100 border border-neutral-100 rounded-xl overflow-hidden">
+              {documents.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="p-4 flex items-center justify-between gap-4 hover:bg-neutral-50/70 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <span className="text-sm font-medium text-neutral-900 block truncate">
+                      {doc.originalName || doc.fileName}
+                    </span>
+                    <span className="text-xs font-mono text-neutral-400">
+                      {doc.status} · {doc.metadata?.totalChunks ?? 0} chunks ·{" "}
+                      {formatResearchTimestamp(doc.createdAt)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteDocTarget(doc)}
+                    className="p-1.5 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors shrink-0"
+                    title="Delete document"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">delete</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -232,15 +400,47 @@ export default function ProjectDetailsPage() {
         <div className="bg-white p-8 sm:p-10 rounded-2xl border border-neutral-200/80 shadow-xs space-y-6">
           <h3 className="font-serif text-xl text-neutral-900 font-normal">Project Scope</h3>
           <p className="text-base text-neutral-700 leading-relaxed max-w-3xl">
-            {project?.description}
+            {project.description || "No description provided."}
           </p>
-          <div className="pt-4 border-t border-neutral-100 flex items-center gap-6 text-xs font-mono text-neutral-500">
-            <span>Lead: {project?.lead}</span>
+          <div className="pt-4 border-t border-neutral-100 flex flex-wrap items-center gap-6 text-xs font-mono text-neutral-500">
+            <span>Lead: {project.createdBy?.name || project.createdBy?.email || "Workspace Owner"}</span>
             <span>·</span>
-            <span>Created: {project?.createdAt}</span>
+            <span>Created: {formatResearchTimestamp(project.createdAt)}</span>
+            <span>·</span>
+            <span>{runs.length} Runs · {totalSources} Sources</span>
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={showDeleteProjectModal}
+        title="Delete Research Project?"
+        description={`This will permanently delete "${projectTitle}" and all ${runs.length} research run(s) inside it. This action cannot be undone.`}
+        confirmLabel="Delete Project"
+        loading={deletingProject}
+        onCancel={() => setShowDeleteProjectModal(false)}
+        onConfirm={handleConfirmDeleteProject}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteRunTarget)}
+        title="Delete Research Run?"
+        description={`This will permanently delete "${deleteRunTarget?.title || deleteRunTarget?.question || "this research run"}" and its reports/evidence.`}
+        confirmLabel="Delete Run"
+        loading={deletingRun}
+        onCancel={() => setDeleteRunTarget(null)}
+        onConfirm={handleConfirmDeleteRun}
+      />
+
+      <ConfirmModal
+        open={Boolean(deleteDocTarget)}
+        title="Delete Corpus Document?"
+        description={`Remove "${deleteDocTarget?.originalName || deleteDocTarget?.fileName || "this document"}" from this project?`}
+        confirmLabel="Delete Document"
+        loading={deletingDoc}
+        onCancel={() => setDeleteDocTarget(null)}
+        onConfirm={handleConfirmDeleteDoc}
+      />
     </div>
   );
 }

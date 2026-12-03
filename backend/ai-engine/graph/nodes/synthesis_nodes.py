@@ -18,6 +18,7 @@ async def synthesis_node(state: ResearchState) -> Dict[str, Any]:
     claims = state.get("claims", [])
     evidence = state.get("evidence", [])
     contradictions = state.get("contradictions", [])
+    human_guidance = state.get("contradiction_resolution_notes")
 
     logger.info(f"[GraphNode:Synthesis] Synthesizing report sections for run {run_id}")
     output = await synthesis_agent.run(
@@ -27,6 +28,7 @@ async def synthesis_node(state: ResearchState) -> Dict[str, Any]:
         verified_claims=claims,
         contradictions=contradictions,
         evidence_pool=evidence,
+        human_guidance=human_guidance,
     )
 
     return {

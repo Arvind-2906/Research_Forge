@@ -13,9 +13,13 @@ from utils.logger import logger
 
 class DocumentChunkResult(BaseModel):
     chunk_id: str
+    snapshot_id: str = ""
     source_id: str
+    source_url: str = ""
+    source_title: str = ""
     content: str
     distance: float
+    similarity: float = 0.0
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -34,29 +38,44 @@ class DocumentResearchAgent:
         workspace_id: Optional[str] = None,
         limit: int = 5,
     ) -> DocumentResearchOutput:
-        """Embeds the query and performs vector similarity search across workspace source chunks."""
-        logger.info(f"[DocumentResearchAgent] Searching workspace documents for query '{query[:60]}'")
-        if not workspace_id:
-            logger.info("[DocumentResearchAgent] No workspace_id provided; skipping document chunk retrieval")
+        """Embeds the query and performs vector similarity search across run-scoped or workspace chunks."""
+        logger.info(f"[DocumentResearchAgent] Searching documents for run {run_id}, query '{query[:60]}'")
+        if not workspace_id and not run_id:
+            logger.info("[DocumentResearchAgent] No workspace_id or run_id provided; skipping document chunk retrieval")
             return DocumentResearchOutput(total_chunks=0, chunks=[])
 
         try:
             # 1. Embed search query into 384-d vector
             vector = await embedding_service.embed_query(query)
 
-            # 2. Vector search in Neon pgvector
-            chunks = await source_repository.search_similar_chunks(
-                workspace_id=workspace_id,
-                embedding=vector,
-                limit=limit,
-            )
+            # 2. Prefer run-scoped uploaded documents first (min_similarity=0.0 so explicitly attached docs always surface),
+            # then supplement from workspace documents if none are attached to this run
+            chunks = []
+            if run_id:
+                chunks = await source_repository.search_similar_chunks(
+                    query_embedding=vector,
+                    run_id=run_id,
+                    workspace_id=workspace_id,
+                    top_k=limit,
+                    min_similarity=0.0,
+                )
+            if not chunks and workspace_id:
+                chunks = await source_repository.search_similar_chunks(
+                    query_embedding=vector,
+                    workspace_id=workspace_id,
+                    top_k=limit,
+                )
 
             results = [
                 DocumentChunkResult(
                     chunk_id=c["id"],
+                    snapshot_id=c.get("snapshotId", "") or "",
                     source_id=c.get("sourceId", ""),
+                    source_url=c.get("sourceUrl", ""),
+                    source_title=c.get("sourceTitle") or "Uploaded Document",
                     content=c.get("content", ""),
-                    distance=float(c.get("distance", 0.0)),
+                    distance=float(1.0 - float(c.get("similarity", 0.0))),
+                    similarity=float(c.get("similarity", 0.0)),
                     metadata=c.get("metadata") or {},
                 )
                 for c in chunks

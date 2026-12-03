@@ -37,6 +37,7 @@ class ResearchSynthesisAgent:
         verified_claims: List[Dict[str, Any]],
         contradictions: Optional[List[Dict[str, Any]]] = None,
         evidence_pool: Optional[List[Dict[str, Any]]] = None,
+        human_guidance: Optional[str] = None,
     ) -> ResearchSynthesisOutput:
         """Synthesizes verified findings into thematic sections."""
         logger.info(f"[SynthesisAgent] Synthesizing {len(verified_claims)} claims for run {run_id}")
@@ -50,8 +51,17 @@ class ResearchSynthesisAgent:
                 if cid and eid and cid not in evidence_by_claim:
                     evidence_by_claim[cid] = eid
 
+        # Prioritize verified & partially-verified claims, including newest Pass 2 claims (up to 45)
+        verified_first = [
+            c for c in verified_claims if c.get("status") in ("VERIFIED", "PARTIALLY_VERIFIED")
+        ]
+        other_claims = [
+            c for c in verified_claims if c.get("status") not in ("VERIFIED", "PARTIALLY_VERIFIED")
+        ]
+        selected_claims = (verified_first + other_claims)[:45]
+
         claims_context = []
-        for idx, c in enumerate(verified_claims[:35], 1):
+        for idx, c in enumerate(selected_claims, 1):
             cid = c.get("claim_id") or f"c_{idx}"
             eid = c.get("evidence_id") or evidence_by_claim.get(cid) or f"evi_{cid}"
             text = c.get("claim_text") or c.get("claim", "")
@@ -67,6 +77,10 @@ class ResearchSynthesisAgent:
         if contradictions:
             contradictions_context = "\nNoted Contradictions & Divergences:\n" + "\n".join(
                 [f"- {item.get('topic')}: {item.get('nature_of_conflict')}" for item in contradictions[:5]]
+            )
+        if human_guidance:
+            contradictions_context += (
+                f"\nHuman Reviewer Contradiction Guidance (Prioritize this editorial decision): {human_guidance}"
             )
 
         prompt = f"""

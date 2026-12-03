@@ -13,7 +13,11 @@ export const projectService = {
   },
 
   async create(data) {
-    const res = await api.post("/projects", data);
+    const payload = {
+      ...data,
+      title: data.title || data.name,
+    };
+    const res = await api.post("/projects", payload);
     return res.data;
   },
 
@@ -25,6 +29,11 @@ export const projectService = {
   async delete(projectId) {
     const res = await api.delete(`/projects/${projectId}`);
     return res.data;
+  },
+
+  async getDocuments(projectId, limit = 50) {
+    const res = await api.get(`/projects/${projectId}/documents?limit=${limit}`);
+    return res.items || res.data || [];
   },
 };
 

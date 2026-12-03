@@ -1,45 +1,110 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { authService } from "../services/authService";
 
 const AuthContext = createContext(null);
+
+const DEMO_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const TOKEN_REFRESH_INTERVAL_MS = 10 * 60 * 1000; // Refresh 15m access token every 10m while active
+
+function saveSessionStorage(userObj, sessionMeta) {
+  if (typeof window === "undefined") return;
+  if (userObj) {
+    localStorage.setItem("rf_user", JSON.stringify(userObj));
+  }
+  if (sessionMeta) {
+    localStorage.setItem("rf_session_meta", JSON.stringify(sessionMeta));
+  }
+}
+
+function clearSessionStorage() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem("rf_user");
+  localStorage.removeItem("rf_session_meta");
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Initialize from localStorage or active backend session
+  const handleForcedExpiry = useCallback(() => {
+    setUser(null);
+    setSession(null);
+    clearSessionStorage();
+    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+      window.location.href = "/login?error=session_expired";
+    }
+  }, []);
+
+  // Listen for 401 refresh failure events emitted by client.js
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onExpired = () => handleForcedExpiry();
+    window.addEventListener("rf:session-expired", onExpired);
+    return () => window.removeEventListener("rf:session-expired", onExpired);
+  }, [handleForcedExpiry]);
+
+  // Initialize from backend session & enforce strict 2h-4h expiry (purge stale localStorage)
   useEffect(() => {
     async function initAuth() {
       try {
-        // First check local persistence for instant responsiveness
+        let localMeta = null;
+        let localUser = null;
+
         if (typeof window !== "undefined") {
-          const storedUser = localStorage.getItem("rf_user");
-          if (storedUser) {
-            try {
-              const parsed = JSON.parse(storedUser);
-              if (parsed?.id) {
-                setUser(parsed);
-              }
-            } catch {
-              localStorage.removeItem("rf_user");
-            }
+          try {
+            localUser = JSON.parse(localStorage.getItem("rf_user") || "null");
+            localMeta = JSON.parse(localStorage.getItem("rf_session_meta") || "null");
+          } catch {
+            clearSessionStorage();
           }
         }
 
-        // Validate with backend session if available
+        // Handle explicit Demo Access session with strict 2h TTL
+        if (localMeta?.isDemo && localUser?.id === "usr_lead_01") {
+          const maxMs = new Date(localMeta.maxExpiresAt || 0).getTime();
+          if (Date.now() < maxMs) {
+            setUser(localUser);
+            setSession(localMeta);
+            return;
+          }
+          clearSessionStorage();
+          setUser(null);
+          setSession(null);
+          return;
+        }
+
+        // Validate real session & exchange/refresh tokens with backend
         const res = await authService.getSession();
-        if (res?.user) {
+        if (res?.user && res?.session) {
+          const maxMs = new Date(res.session.maxExpiresAt || res.session.expiresAt || 0).getTime();
+          if (maxMs && Date.now() >= maxMs) {
+            clearSessionStorage();
+            setUser(null);
+            setSession(null);
+            return;
+          }
+
           setUser(res.user);
           setSession(res.session);
-          if (typeof window !== "undefined") {
-            localStorage.setItem("rf_user", JSON.stringify(res.user));
-          }
+          saveSessionStorage(res.user, {
+            expiresAt: res.session.expiresAt,
+            maxExpiresAt: res.session.maxExpiresAt,
+            accessTokenExpiresAt: res.accessTokenExpiresAt,
+          });
+        } else {
+          // Backend session invalid/expired -> clear stale localStorage user
+          clearSessionStorage();
+          setUser(null);
+          setSession(null);
         }
       } catch (err) {
         console.warn("Auth initialization check:", err);
+        clearSessionStorage();
+        setUser(null);
+        setSession(null);
       } finally {
         setLoading(false);
       }
@@ -48,32 +113,64 @@ export function AuthProvider({ children }) {
     initAuth();
   }, []);
 
-  const login = async (email, password) => {
-    try {
-      const res = await authService.signIn(email, password);
-      if (res?.user) {
-        setUser(res.user);
-        setSession(res.session);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("rf_user", JSON.stringify(res.user));
-        }
-        return res;
+  // Periodic background access-token refresh & hard ceiling enforcement
+  useEffect(() => {
+    if (!user || !session) return;
+
+    const checkAndRefresh = async () => {
+      const maxMs = new Date(session.maxExpiresAt || session.expiresAt || 0).getTime();
+      if (maxMs && Date.now() >= maxMs) {
+        handleForcedExpiry();
+        return;
       }
-    } catch {
-      // Offline fallback: sign in with provided credentials
-      const fallbackUser = {
-        id: "usr_" + Math.random().toString(36).substring(7),
-        name: email.split("@")[0].replace(/[._]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) || "Research Lead",
-        email: email || "scientist@researchforge.ai",
-        role: "Principal Lead",
-        initials: (email.slice(0, 2) || "RL").toUpperCase(),
-      };
-      setUser(fallbackUser);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("rf_user", JSON.stringify(fallbackUser));
+
+      if (session.isDemo) return;
+
+      const refreshed = await authService.refreshTokens();
+      if (refreshed?.session) {
+        setSession(refreshed.session);
+        saveSessionStorage(refreshed.user || user, {
+          expiresAt: refreshed.session.expiresAt,
+          maxExpiresAt: refreshed.session.maxExpiresAt,
+          accessTokenExpiresAt: refreshed.accessTokenExpiresAt,
+        });
+      } else {
+        handleForcedExpiry();
       }
-      return { user: fallbackUser };
+    };
+
+    const intervalId = setInterval(checkAndRefresh, TOKEN_REFRESH_INTERVAL_MS);
+
+    let hardLogoutTimer = null;
+    const maxMs = new Date(session.maxExpiresAt || session.expiresAt || 0).getTime();
+    const remainingMs = maxMs - Date.now();
+    if (remainingMs > 0 && remainingMs < 24 * 60 * 60 * 1000) {
+      hardLogoutTimer = setTimeout(handleForcedExpiry, remainingMs + 500);
     }
+
+    return () => {
+      clearInterval(intervalId);
+      if (hardLogoutTimer) clearTimeout(hardLogoutTimer);
+    };
+  }, [user, session, handleForcedExpiry]);
+
+  const login = async (email, password) => {
+    const res = await authService.signIn(email, password);
+    if (res?.user) {
+      const tokenRes = await authService.exchangeTokens();
+      const activeUser = tokenRes?.user || res.user;
+      const activeSession = tokenRes?.session || res.session;
+
+      setUser(activeUser);
+      setSession(activeSession);
+      saveSessionStorage(activeUser, {
+        expiresAt: activeSession?.expiresAt,
+        maxExpiresAt: activeSession?.maxExpiresAt,
+        accessTokenExpiresAt: tokenRes?.accessTokenExpiresAt,
+      });
+      return { ...res, user: activeUser, session: activeSession };
+    }
+    throw new Error("Invalid email or password.");
   };
 
   const loginDemo = () => {
@@ -84,39 +181,36 @@ export function AuthProvider({ children }) {
       role: "Principal Lead",
       initials: "DR",
     };
+    const expiresAt = new Date(Date.now() + DEMO_SESSION_TTL_MS).toISOString();
+    const demoSession = {
+      id: "demo_session",
+      isDemo: true,
+      expiresAt,
+      maxExpiresAt: expiresAt,
+    };
     setUser(demoUser);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("rf_user", JSON.stringify(demoUser));
-    }
+    setSession(demoSession);
+    saveSessionStorage(demoUser, demoSession);
     return demoUser;
   };
 
   const register = async (name, email, password) => {
-    try {
-      const res = await authService.signUp(name, email, password);
-      if (res?.user) {
-        setUser(res.user);
-        setSession(res.session);
-        if (typeof window !== "undefined") {
-          localStorage.setItem("rf_user", JSON.stringify(res.user));
-        }
-        return res;
-      }
-    } catch {
-      // Offline fallback
-      const newUser = {
-        id: "usr_" + Math.random().toString(36).substring(7),
-        name: name || "Research Scientist",
-        email: email,
-        role: "Principal Lead",
-        initials: (name ? name.slice(0, 2) : "RS").toUpperCase(),
-      };
-      setUser(newUser);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("rf_user", JSON.stringify(newUser));
-      }
-      return { user: newUser };
+    const res = await authService.signUp(name, email, password);
+    if (res?.user) {
+      const tokenRes = await authService.exchangeTokens();
+      const activeUser = tokenRes?.user || res.user;
+      const activeSession = tokenRes?.session || res.session;
+
+      setUser(activeUser);
+      setSession(activeSession);
+      saveSessionStorage(activeUser, {
+        expiresAt: activeSession?.expiresAt,
+        maxExpiresAt: activeSession?.maxExpiresAt,
+        accessTokenExpiresAt: tokenRes?.accessTokenExpiresAt,
+      });
+      return { ...res, user: activeUser, session: activeSession };
     }
+    throw new Error("Account registration failed.");
   };
 
   const logout = async () => {
@@ -127,8 +221,8 @@ export function AuthProvider({ children }) {
     } finally {
       setUser(null);
       setSession(null);
+      clearSessionStorage();
       if (typeof window !== "undefined") {
-        localStorage.removeItem("rf_user");
         window.location.href = "/login";
       }
     }

@@ -61,7 +61,8 @@ export const createEdgeSchema = z.object({
 });
 
 export const searchGraphSchema = z.object({
-  workspaceId: z.string().min(1, "Workspace ID is required"),
+  workspaceId: z.string().optional().nullable(),
+  runId: z.string().optional().nullable(),
   query: z.string().min(1, "Search query is required"),
   nodeType: z.string().optional().nullable(),
   limit: z.number().int().min(1).max(100).optional().default(20),

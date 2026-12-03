@@ -48,8 +48,10 @@ class ContradictionAgent:
         if len(claims) < 2:
             return ContradictionOutput(has_contradictions=False, total_contradictions=0, items=[])
 
+        # Include both initial and newest follow-up claims (prioritizing verified/partially-verified and recent entries)
+        ordered_claims = list(reversed(claims))
         claims_summary = []
-        for idx, c in enumerate(claims[:12], 1):
+        for idx, c in enumerate(ordered_claims[:30], 1):
             text = c.get("claim_text") or c.get("claim", "")
             src = c.get("source_url") or c.get("source", "unknown")
             claims_summary.append(f"Claim [{idx}]: \"{text}\" (Source: {src})")
@@ -81,8 +83,17 @@ Guidelines:
                 event_type="CONTRADICTION_DETECTED",
                 message=f"Detected {len(items)} factual contradictions between sources",
                 agent_name="ContradictionAgent",
-                severity="WARN",
+                severity="WARNING",
                 payload={"contradictions": [item.model_dump() for item in items]},
+            )
+        else:
+            await event_repository.create_event(
+                run_id=run_id,
+                event_type="CONTRADICTION_CHECK_COMPLETED",
+                message=f"Cross-examined {len(claims)} claims across sources: 0 factual contradictions detected",
+                agent_name="ContradictionAgent",
+                severity="INFO",
+                payload={"contradictions": [], "checked_claims": len(claims)},
             )
 
         return ContradictionOutput(

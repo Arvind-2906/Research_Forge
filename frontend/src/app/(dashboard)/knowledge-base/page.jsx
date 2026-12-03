@@ -1,89 +1,547 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import Link from "next/link";
 import { knowledgeGraphService } from "../../../services/knowledgeGraphService";
+import { documentService } from "../../../services/documentService";
+import { researchService } from "../../../services/researchService";
 import { useWorkspace } from "../../../context/WorkspaceContext";
+import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
+import ConfirmModal from "../../../components/ui/ConfirmModal";
+
+const NODE_COLORS = {
+  TOPIC: { stroke: "#83f0fd", badge: "bg-[#006972]/15 text-[#006972]", radius: 30 },
+  SOURCE: { stroke: "#60a5fa", badge: "bg-sky-50 text-sky-700", radius: 22 },
+  CLAIM: { stroke: "#34d399", badge: "bg-emerald-50 text-emerald-700", radius: 20 },
+  CONTRADICTED_CLAIM: { stroke: "#f87171", badge: "bg-red-50 text-red-700", radius: 20 },
+  CONCEPT: { stroke: "#c084fc", badge: "bg-purple-50 text-purple-700", radius: 22 },
+  ENTITY: { stroke: "#fbbf24", badge: "bg-amber-50 text-amber-800", radius: 20 },
+  OTHER: { stroke: "#a3a3a3", badge: "bg-neutral-100 text-neutral-700", radius: 20 },
+};
+
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 KB";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function truncateLabel(text, max = 18) {
+  if (!text) return "Node";
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * Computes clean deterministic 2D coordinates inside a 640x480 SVG viewBox:
+ * - TOPIC nodes sit in the center/inner ring
+ * - SOURCE, CONCEPT, and CLAIM nodes orbit around their connected center or workspace rings
+ */
+function computeGraphLayout(nodes, edges) {
+  const width = 640;
+  const height = 480;
+  const cx = width / 2;
+  const cy = height / 2;
+
+  if (!nodes || nodes.length === 0) return {};
+
+  const topics = nodes.filter((n) => n.type === "TOPIC");
+  const secondary = nodes.filter((n) => n.type !== "TOPIC");
+  const positions = {};
+
+  if (topics.length === 1) {
+    positions[topics[0].id] = { x: cx, y: cy };
+  } else if (topics.length > 1) {
+    const innerR = Math.min(110, 45 + topics.length * 16);
+    topics.forEach((t, i) => {
+      const angle = (2 * Math.PI * i) / topics.length - Math.PI / 2;
+      positions[t.id] = {
+        x: cx + innerR * Math.cos(angle),
+        y: cy + innerR * Math.sin(angle),
+      };
+    });
+  }
+
+  // Group secondary nodes by their first connected topic if available
+  const parentTopicByNode = {};
+  for (const e of edges || []) {
+    if (positions[e.sourceNodeId] && !positions[e.targetNodeId]) {
+      parentTopicByNode[e.targetNodeId] = e.sourceNodeId;
+    } else if (positions[e.targetNodeId] && !positions[e.sourceNodeId]) {
+      parentTopicByNode[e.sourceNodeId] = e.targetNodeId;
+    }
+  }
+
+  const outerR = topics.length <= 1 ? 175 : 195;
+  secondary.forEach((node, idx) => {
+    const parentId = parentTopicByNode[node.id];
+    if (parentId && topics.length > 1 && positions[parentId]) {
+      const pPos = positions[parentId];
+      const baseAngle = Math.atan2(pPos.y - cy, pPos.x - cx);
+      const spread = ((idx % 7) - 3) * 0.38;
+      const localR = 115 + (idx % 2) * 28;
+      positions[node.id] = {
+        x: Math.max(48, Math.min(width - 48, pPos.x + localR * Math.cos(baseAngle + spread))),
+        y: Math.max(44, Math.min(height - 44, pPos.y + localR * Math.sin(baseAngle + spread))),
+      };
+    } else {
+      const angle = (2 * Math.PI * idx) / Math.max(1, secondary.length) - Math.PI / 2;
+      const ringOffset = (idx % 2 === 0 ? 1 : 0.78) * outerR;
+      positions[node.id] = {
+        x: Math.max(48, Math.min(width - 48, cx + ringOffset * Math.cos(angle))),
+        y: Math.max(44, Math.min(height - 44, cy + ringOffset * Math.sin(angle))),
+      };
+    }
+  });
+
+  return positions;
+}
 
 export default function KnowledgeBasePage() {
   const { currentWorkspace } = useWorkspace();
+  const fileInputRef = useRef(null);
 
   const [filterType, setFilterType] = useState("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedNode, setSelectedNode] = useState({
-    id: "node_pccp_01",
-    label: "Predetermined Change Control Plan (PCCP)",
-    type: "REGULATORY_ENTITY",
-    section: "FDA CDRH Oversight",
-    description:
-      "A binding protocol cleared under 510(k) or PMA granting device sponsors pre-authorized parameter bounds for machine learning retraining without recurring supplemental clearances.",
-    properties: {
-      "Statutory Authority": "Section 515C FD&C Act",
-      "Epistemic Weight": "0.982 (Verified)",
-      "Corroborating Filings": "K231459, K240192",
-      "Connected Nodes": "14 Entities",
-    },
-    edges: [
-      { relation: "governs update loop", target: "Adaptive Deep Learning Radiomics", type: "CONCEPT" },
-      { relation: "established by", target: "FDA 510(k) Pre-Market Notification", type: "SOURCE" },
-      { relation: "bounded claim", target: "MRI Coil Variance 14% ROC Deviation", type: "CLAIM" },
-      { relation: "mandates threshold", target: "Non-Inferiority AUC ≥ 0.950", type: "CLAIM" },
-    ],
-  });
+  const [runs, setRuns] = useState([]);
+  const [selectedRunId, setSelectedRunId] = useState("all");
+  const [docSearchQuery, setDocSearchQuery] = useState("");
+  const [graphSearchQuery, setGraphSearchQuery] = useState("");
 
-  const [documents] = useState([
-    { id: "doc-01", name: "FDA-K231459-Summary.pdf", category: "Regulatory", size: "4.2 MB", claims: 142 },
-    { id: "doc-02", name: "JAMA-Oncol-2024-RadAI.pdf", category: "Clinical", size: "2.8 MB", claims: 86 },
-    { id: "doc-03", name: "ClinicalTrials-NCT05912.json", category: "Protocol", size: "1.1 MB", claims: 34 },
-    { id: "doc-04", name: "EU-AI-Act-Annex-III.pdf", category: "Regulatory", size: "8.4 MB", claims: 98 },
-    { id: "doc-05", name: "Siemens-Magnetom-Specs.pdf", category: "Hardware Specs", size: "3.5 MB", claims: 19 },
-  ]);
+  const [nodes, setNodes] = useState([]);
+  const [edges, setEdges] = useState([]);
+  const [documents, setDocuments] = useState([]);
+  const [selectedNodeId, setSelectedNodeId] = useState(null);
+  const [selectedNodeDetail, setSelectedNodeDetail] = useState(null);
+
+  const [loadingGraph, setLoadingGraph] = useState(true);
+  const [syncingRuns, setSyncingRuns] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [notice, setNotice] = useState(null); // { type: "success" | "error", text: string }
+  const [deleteDocTarget, setDeleteDocTarget] = useState(null);
+  const [deletingDoc, setDeletingDoc] = useState(false);
+
+  const workspaceId =
+    currentWorkspace?.id && currentWorkspace.id !== "ws_default_01"
+      ? currentWorkspace.id
+      : undefined;
+
+  const activeRunId =
+    selectedRunId && selectedRunId !== "all" ? selectedRunId : undefined;
+
+  const selectedRun = useMemo(
+    () => runs.find((r) => r.id === activeRunId) || null,
+    [runs, activeRunId]
+  );
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const urlRunId = new URLSearchParams(window.location.search).get("runId");
+      if (urlRunId) {
+        setSelectedRunId(urlRunId);
+      }
+    }
+    researchService
+      .listRuns({ limit: 50 })
+      .then((res) => {
+        const list = Array.isArray(res?.data) ? res.data : [];
+        setRuns(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const loadKnowledgeBase = useCallback(async () => {
+    setLoadingGraph(true);
+    try {
+      const [snapshotRes, docsRes] = await Promise.allSettled([
+        knowledgeGraphService.getSnapshot({
+          workspaceId,
+          runId: activeRunId,
+          type: filterType === "all" ? undefined : filterType,
+          limit: 60,
+        }),
+        documentService.list({ workspaceId, runId: activeRunId, limit: 50 }),
+      ]);
+
+      if (snapshotRes.status === "fulfilled" && snapshotRes.value) {
+        const fetchedNodes = snapshotRes.value.nodes || [];
+        const fetchedEdges = snapshotRes.value.edges || [];
+        setNodes(fetchedNodes);
+        setEdges(fetchedEdges);
+        setSelectedNodeId((prev) =>
+          prev && fetchedNodes.some((n) => n.id === prev)
+            ? prev
+            : fetchedNodes[0]?.id || null
+        );
+      }
+
+      if (docsRes.status === "fulfilled") {
+        setDocuments(Array.isArray(docsRes.value) ? docsRes.value : []);
+      }
+    } catch (err) {
+      console.warn("Knowledge Base load error:", err);
+    } finally {
+      setLoadingGraph(false);
+    }
+  }, [workspaceId, activeRunId, filterType]);
+
+  useEffect(() => {
+    loadKnowledgeBase();
+  }, [loadKnowledgeBase]);
+
+  // Fetch detailed incoming/outgoing edges whenever selectedNodeId changes
+  useEffect(() => {
+    if (!selectedNodeId) {
+      setSelectedNodeDetail(null);
+      return;
+    }
+    let active = true;
+    knowledgeGraphService
+      .getNode(selectedNodeId)
+      .then((detail) => {
+        if (active && detail) setSelectedNodeDetail(detail);
+      })
+      .catch(() => {
+        const fallback = nodes.find((n) => n.id === selectedNodeId) || null;
+        if (active) setSelectedNodeDetail(fallback);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedNodeId, nodes]);
+
+  const handleSyncCompleted = async () => {
+    setSyncingRuns(true);
+    setNotice(null);
+    try {
+      if (activeRunId) {
+        const res = await knowledgeGraphService.populateFromRun(activeRunId);
+        setNotice({
+          type: "success",
+          text: `Synced "${truncateLabel(selectedRun?.question || "Selected Research", 48)}" (${res?.nodes_count || 0} nodes, ${res?.edges_count || 0} edges).`,
+        });
+      } else {
+        const res = await knowledgeGraphService.syncCompleted(workspaceId);
+        setNotice({
+          type: "success",
+          text: `Synced ${res?.syncedRuns || 0} completed research run(s) (${res?.totalNodes || 0} nodes, ${res?.totalEdges || 0} edges).`,
+        });
+      }
+      await loadKnowledgeBase();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err?.message || "Failed to sync research Knowledge Graph.",
+      });
+    } finally {
+      setSyncingRuns(false);
+    }
+  };
+
+  const handleFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = "";
+
+    if (file.size > 6 * 1024 * 1024) {
+      setNotice({ type: "error", text: "Maximum supported file size is 6 MB." });
+      return;
+    }
+
+    setUploadingDoc(true);
+    setNotice(null);
+    try {
+      const uploaded = await documentService.uploadFile({
+        workspaceId,
+        runId: activeRunId,
+        file,
+      });
+      const scopeLabel = selectedRun
+        ? `"${truncateLabel(selectedRun.question || "Selected Research", 38)}"`
+        : "Workspace Knowledge Base";
+      setNotice({
+        type: "success",
+        text: `Indexed "${uploaded.originalName || file.name}" (${uploaded.metadata?.totalChunks || 0} vector chunks) into ${scopeLabel}.`,
+      });
+      await loadKnowledgeBase();
+    } catch (err) {
+      setNotice({
+        type: "error",
+        text: err?.message || `Failed to upload & index "${file.name}".`,
+      });
+    } finally {
+      setUploadingDoc(false);
+    }
+  };
+
+  const confirmDeleteDoc = async () => {
+    if (!deleteDocTarget) return;
+    setDeletingDoc(true);
+    try {
+      await documentService.delete(deleteDocTarget.id);
+      setDocuments((prev) => prev.filter((d) => d.id !== deleteDocTarget.id));
+      setDeleteDocTarget(null);
+    } catch (err) {
+      setNotice({ type: "error", text: err?.message || "Failed to delete document." });
+    } finally {
+      setDeletingDoc(false);
+    }
+  };
+
+  const handleSemanticGraphSearch = async (e) => {
+    e.preventDefault();
+    const q = graphSearchQuery.trim();
+    if (!q) {
+      await loadKnowledgeBase();
+      return;
+    }
+    setLoadingGraph(true);
+    try {
+      const matched = await knowledgeGraphService.search(q, workspaceId, 35, activeRunId);
+      if (Array.isArray(matched) && matched.length > 0) {
+        setNodes(matched);
+        setSelectedNodeId(matched[0].id);
+      } else {
+        setNodes([]);
+        setSelectedNodeId(null);
+      }
+    } catch {
+      await loadKnowledgeBase();
+    } finally {
+      setLoadingGraph(false);
+    }
+  };
+
+  const visibleNodes = useMemo(() => {
+    const topics = nodes.filter((n) => n.type === "TOPIC");
+    const sources = nodes.filter((n) => n.type === "SOURCE");
+    const rest = nodes.filter((n) => n.type !== "TOPIC" && n.type !== "SOURCE");
+    return [...topics, ...sources, ...rest].slice(0, 48);
+  }, [nodes]);
+  const visibleNodeIds = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
+  const visibleEdges = useMemo(
+    () =>
+      edges.filter(
+        (e) => visibleNodeIds.has(e.sourceNodeId) && visibleNodeIds.has(e.targetNodeId)
+      ),
+    [edges, visibleNodeIds]
+  );
+
+  const positions = useMemo(
+    () => computeGraphLayout(visibleNodes, visibleEdges),
+    [visibleNodes, visibleEdges]
+  );
+
+  const filteredDocuments = useMemo(
+    () =>
+      documents.filter((d) =>
+        (d.originalName || d.fileName || "")
+          .toLowerCase()
+          .includes(docSearchQuery.toLowerCase())
+      ),
+    [documents, docSearchQuery]
+  );
+
+  const activeNode =
+    selectedNodeDetail || nodes.find((n) => n.id === selectedNodeId) || null;
+
+  const connectedEdgesList = useMemo(() => {
+    if (!activeNode) return [];
+    const outgoing = (activeNode.outgoingEdges || []).map((e) => ({
+      id: e.id,
+      relation: e.relationship,
+      targetId: e.targetNode?.id || e.targetNodeId,
+      targetName: e.targetNode?.name || "Target Node",
+      targetType: e.targetNode?.type || "CONCEPT",
+      direction: "out",
+    }));
+    const incoming = (activeNode.incomingEdges || []).map((e) => ({
+      id: e.id,
+      relation: e.relationship,
+      targetId: e.sourceNode?.id || e.sourceNodeId,
+      targetName: e.sourceNode?.name || "Source Node",
+      targetType: e.sourceNode?.type || "SOURCE",
+      direction: "in",
+    }));
+    if (outgoing.length > 0 || incoming.length > 0) {
+      return [...outgoing, ...incoming];
+    }
+    return edges
+      .filter((e) => e.sourceNodeId === activeNode.id || e.targetNodeId === activeNode.id)
+      .map((e) => {
+        const isOut = e.sourceNodeId === activeNode.id;
+        return {
+          id: e.id,
+          relation: e.relationship,
+          targetId: isOut ? e.targetNodeId : e.sourceNodeId,
+          targetName: isOut ? e.targetNode?.name : e.sourceNode?.name,
+          targetType: isOut ? e.targetNode?.type : e.sourceNode?.type,
+          direction: isOut ? "out" : "in",
+        };
+      });
+  }, [activeNode, edges]);
 
   return (
     <div className="flex flex-col gap-8 w-full">
-      {/* Title */}
+      {/* Title & Actions */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <h1 className="font-headline-lg text-4xl font-normal text-neutral-900 tracking-tight">
             Knowledge Base
           </h1>
           <p className="text-neutral-500 text-sm mt-1 font-light">
-            Verified topological graph connecting empirical claims, primary literature, and domain concepts.
+            Verified topological graph connecting research topics, extracted claims, primary sources, and RAG documents.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex bg-neutral-100 p-1 rounded-xl border border-neutral-200">
-            {["all", "CONCEPTS", "SOURCES", "CLAIMS"].map((tab) => (
+            {[
+              { id: "all", label: "All" },
+              { id: "TOPIC", label: "Topics" },
+              { id: "SOURCE", label: "Sources" },
+              { id: "CLAIM", label: "Claims" },
+              { id: "CONCEPT", label: "Concepts" },
+            ].map((tab) => (
               <button
-                key={tab}
-                onClick={() => setFilterType(tab)}
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterType(tab.id)}
                 className={`px-3 py-1 rounded-lg text-xs font-medium uppercase tracking-wider transition-all ${
-                  filterType === tab
+                  filterType === tab.id
                     ? "bg-white text-neutral-900 shadow-sm"
                     : "text-neutral-500 hover:text-neutral-900"
                 }`}
               >
-                {tab}
+                {tab.label}
               </button>
             ))}
           </div>
+
           <button
             type="button"
-            className="px-4 py-2 bg-[#121316] text-white rounded-xl text-xs font-medium hover:bg-neutral-800 transition-colors shadow-sm flex items-center gap-1.5"
+            disabled={syncingRuns}
+            onClick={handleSyncCompleted}
+            className="px-3.5 py-2 bg-white border border-neutral-200 text-neutral-700 rounded-xl text-xs font-medium hover:bg-neutral-50 transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-60"
+            title={
+              activeRunId
+                ? "Populate graph nodes & edges for the selected research run"
+                : "Populate graph nodes & edges from your completed research runs"
+            }
           >
-            <span className="material-symbols-outlined text-[15px]">upload_file</span>
-            <span>Upload Document</span>
+            <span className={`material-symbols-outlined text-[15px] ${syncingRuns ? "animate-spin" : ""}`}>
+              sync
+            </span>
+            <span>{syncingRuns ? "Syncing..." : activeRunId ? "Sync Run" : "Sync Runs"}</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.md,.txt,.json,.csv"
+            onChange={handleFileSelected}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={uploadingDoc}
+            onClick={() => fileInputRef.current?.click()}
+            className="px-4 py-2 bg-[#121316] text-white rounded-xl text-xs font-medium hover:bg-neutral-800 transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-60"
+            title={
+              selectedRun
+                ? `Upload & index document specifically for "${truncateLabel(selectedRun.question, 40)}"`
+                : "Upload & index document into workspace Knowledge Base"
+            }
+          >
+            <span className="material-symbols-outlined text-[15px]">
+              {uploadingDoc ? "hourglass_top" : "upload_file"}
+            </span>
+            <span>{uploadingDoc ? "Indexing..." : "Upload Document"}</span>
           </button>
         </div>
       </div>
 
+      {/* Research Selector Bar */}
+      <div className="bg-white rounded-2xl border border-neutral-200/70 px-5 py-3.5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <span className="material-symbols-outlined text-[18px] text-[#006972] shrink-0">
+            biotech
+          </span>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0 flex-1">
+            <label
+              htmlFor="kb-research-select"
+              className="text-xs font-semibold text-neutral-700 uppercase tracking-wider shrink-0"
+            >
+              Research Knowledge Base:
+            </label>
+            <select
+              id="kb-research-select"
+              value={selectedRunId}
+              onChange={(e) => {
+                setSelectedRunId(e.target.value);
+                setGraphSearchQuery("");
+              }}
+              className="w-full sm:max-w-lg px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 font-medium focus:outline-none focus:border-[#006972]"
+            >
+              <option value="all">
+                All Workspace Research ({runs.length} run{runs.length === 1 ? "" : "s"})
+              </option>
+              {runs.map((run) => (
+                <option key={run.id} value={run.id}>
+                  [{run.status}] {truncateLabel(run.question || run.title || "Untitled Research", 72)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {selectedRun ? (
+            <>
+              <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#006972]/10 text-[#006972] font-medium">
+                Scoped to selected research
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRunId("all");
+                  setGraphSearchQuery("");
+                }}
+                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 px-2 py-1 rounded-lg hover:bg-neutral-100 transition-colors"
+              >
+                Show All
+              </button>
+            </>
+          ) : (
+            <span className="text-[11px] text-neutral-400">
+              Select a research run to isolate its graph & uploaded documents
+            </span>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between ${
+            notice.type === "error"
+              ? "bg-red-50 border-red-200 text-red-700"
+              : "bg-teal-50 border-teal-200 text-teal-900"
+          }`}
+        >
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-bold opacity-70 hover:opacity-100">
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Main Graph Workbench */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Column: Documents Corpus (3 cols) */}
+        {/* Left Column: Real Document Corpus (3 cols) */}
         <div className="lg:col-span-3 bg-white rounded-2xl border border-neutral-200/70 p-6 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-4">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
             <span className="text-xs font-semibold text-neutral-900">Document Corpus</span>
-            <span className="text-[11px] font-mono-meta text-neutral-400">5 Indexed</span>
+            <span className="text-[11px] font-mono-meta text-neutral-400">
+              {documents.length} Indexed
+            </span>
           </div>
 
           <div className="relative">
@@ -91,230 +549,359 @@ export default function KnowledgeBasePage() {
               search
             </span>
             <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search files..."
+              value={docSearchQuery}
+              onChange={(e) => setDocSearchQuery(e.target.value)}
+              placeholder="Search uploaded files..."
               className="w-full pl-9 pr-3 py-2 bg-neutral-50 rounded-xl border border-neutral-200 text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-[#006972]"
             />
           </div>
 
-          <div className="flex flex-col gap-2 pt-1">
-            {documents
-              .filter((d) => d.name.toLowerCase().includes(searchQuery.toLowerCase()))
-              .map((doc) => (
-                <div
-                  key={doc.id}
-                  className="p-3.5 rounded-xl bg-neutral-50/80 hover:bg-neutral-100/70 border border-neutral-100 transition-colors flex flex-col gap-1 cursor-pointer"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-neutral-900 truncate">{doc.name}</span>
+          <div className="flex flex-col gap-2 pt-1 max-h-[420px] overflow-y-auto pr-1">
+            {filteredDocuments.length === 0 ? (
+              <div className="py-8 text-center space-y-2">
+                <span className="material-symbols-outlined text-2xl text-neutral-300 block">
+                  description
+                </span>
+                <p className="text-xs text-neutral-400 font-light">
+                  {documents.length === 0
+                    ? activeRunId
+                      ? "No documents uploaded for this research run yet. Upload PDF, DOCX, Markdown, or TXT files above to scope them here."
+                      : "No workspace documents uploaded yet. Upload PDF, DOCX, Markdown, or TXT files for vector RAG retrieval."
+                    : "No matching documents found."}
+                </p>
+              </div>
+            ) : (
+              filteredDocuments.map((doc) => {
+                const name = doc.originalName || doc.fileName || "Document";
+                const chunks = doc.metadata?.totalChunks;
+                return (
+                  <div
+                    key={doc.id}
+                    className="p-3.5 rounded-xl bg-neutral-50/80 hover:bg-neutral-100/70 border border-neutral-100 transition-colors flex flex-col gap-1.5 group"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-medium text-neutral-900 break-words leading-snug">
+                        {name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteDocTarget(doc)}
+                        className="text-neutral-300 hover:text-red-600 transition-colors shrink-0"
+                        title="Remove document"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">delete</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                      <span>{formatBytes(doc.fileSize)} · {doc.status}</span>
+                      <span className="font-mono-meta text-[#006972]">
+                        {chunks != null ? `${chunks} chunks` : "RAG Ready"}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] text-neutral-400">
-                    <span>{doc.category} · {doc.size}</span>
-                    <span className="font-mono-meta text-[#006972]">{doc.claims} claims</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })
+            )}
           </div>
         </div>
 
-        {/* Center: Graph Canvas (6 cols) */}
+        {/* Center: Dynamic Graph Canvas (6 cols) */}
         <div className="lg:col-span-6 bg-white rounded-2xl border border-neutral-200/70 p-6 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-4">
-          <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
-            <span className="text-xs font-semibold text-neutral-900">Topological Graph View</span>
-            <span className="text-[11px] font-mono-meta text-emerald-600 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Dynamic Projection
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-neutral-100">
+            <div>
+              <span className="text-xs font-semibold text-neutral-900 block">
+                Topological Graph View
+              </span>
+              <span className="text-[11px] font-mono-meta text-neutral-400">
+                {visibleNodes.length} Nodes · {visibleEdges.length} Relationships
+              </span>
+            </div>
+
+            <form onSubmit={handleSemanticGraphSearch} className="flex items-center gap-1.5">
+              <input
+                value={graphSearchQuery}
+                onChange={(e) => setGraphSearchQuery(e.target.value)}
+                placeholder="Semantic graph search..."
+                className="px-3 py-1.5 bg-neutral-50 rounded-lg border border-neutral-200 text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:border-[#006972] w-44"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 rounded-lg bg-neutral-900 text-white text-xs hover:bg-neutral-800 transition-colors"
+              >
+                Search
+              </button>
+              {graphSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGraphSearchQuery("");
+                    loadKnowledgeBase();
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-neutral-200 text-xs text-neutral-600 hover:bg-neutral-50"
+                >
+                  Reset
+                </button>
+              )}
+            </form>
           </div>
 
           {/* Interactive SVG Canvas */}
-          <div className="relative w-full h-[520px] bg-[#121316] rounded-xl overflow-hidden flex items-center justify-center p-4 shadow-inner">
-            <svg className="w-full h-full" viewBox="0 0 600 440" fill="none">
-              {/* Subtle Grid */}
-              <defs>
-                <pattern id="kbGrid" width="30" height="30" patternUnits="userSpaceOnUse">
-                  <path d="M 30 0 L 0 0 0 30" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
-                </pattern>
-              </defs>
-              <rect width="100%" height="100%" fill="url(#kbGrid)" />
+          <div className="relative w-full h-[520px] bg-[#121316] rounded-xl overflow-hidden flex items-center justify-center p-2 shadow-inner">
+            {loadingGraph ? (
+              <div className="flex flex-col items-center gap-3 text-neutral-400">
+                <div className="w-7 h-7 border-2 border-neutral-700 border-t-[#83f0fd] rounded-full animate-spin" />
+                <span className="text-xs font-mono">Loading Knowledge Graph...</span>
+              </div>
+            ) : visibleNodes.length === 0 ? (
+              <div className="flex flex-col items-center justify-center text-center px-6 gap-4 max-w-sm">
+                <span className="material-symbols-outlined text-4xl text-neutral-500">hub</span>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-white">No Knowledge Nodes Indexed Yet</p>
+                  <p className="text-xs text-neutral-400 font-light leading-relaxed">
+                    {activeRunId
+                      ? "Sync this research run or upload a document while it is selected to populate its dedicated graph."
+                      : "Completed research runs automatically populate this graph with Topics, Sources, and Verified Claims."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingRuns}
+                  onClick={handleSyncCompleted}
+                  className="px-4 py-2 rounded-lg bg-[#006972] hover:bg-[#00555d] text-white text-xs font-medium transition-colors"
+                >
+                  {syncingRuns ? "Syncing..." : activeRunId ? "Sync Selected Run" : "Sync Completed Runs Now"}
+                </button>
+              </div>
+            ) : (
+              <svg className="w-full h-full" viewBox="0 0 640 480" fill="none">
+                <defs>
+                  <pattern id="kbGrid" width="32" height="32" patternUnits="userSpaceOnUse">
+                    <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
+                  </pattern>
+                </defs>
+                <rect width="100%" height="100%" fill="url(#kbGrid)" />
 
-              {/* Edge Lines */}
-              <line x1="300" y1="220" x2="160" y2="120" stroke="#83f0fd" strokeWidth="1.5" strokeOpacity="0.4" />
-              <line x1="300" y1="220" x2="440" y2="130" stroke="#83f0fd" strokeWidth="1.5" strokeOpacity="0.6" />
-              <line x1="300" y1="220" x2="180" y2="320" stroke="#83f0fd" strokeWidth="1.5" strokeOpacity="0.5" />
-              <line x1="300" y1="220" x2="420" y2="330" stroke="#83f0fd" strokeWidth="1.5" strokeOpacity="0.4" />
+                {/* Edges */}
+                {visibleEdges.map((edge) => {
+                  const src = positions[edge.sourceNodeId];
+                  const tgt = positions[edge.targetNodeId];
+                  if (!src || !tgt) return null;
+                  const isHighlighted =
+                    selectedNodeId &&
+                    (edge.sourceNodeId === selectedNodeId || edge.targetNodeId === selectedNodeId);
+                  const isConflict = edge.relationship === "CONTRADICTS";
+                  return (
+                    <line
+                      key={edge.id}
+                      x1={src.x}
+                      y1={src.y}
+                      x2={tgt.x}
+                      y2={tgt.y}
+                      stroke={isConflict ? "#f87171" : "#83f0fd"}
+                      strokeWidth={isHighlighted ? 2 : 1}
+                      strokeOpacity={selectedNodeId ? (isHighlighted ? 0.85 : 0.14) : 0.35}
+                    />
+                  );
+                })}
 
-              {/* Central Active Node */}
-              <g
-                transform="translate(300, 220)"
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedNode({
-                    id: "node_pccp_01",
-                    label: "Predetermined Change Control Plan (PCCP)",
-                    type: "REGULATORY_ENTITY",
-                    section: "FDA CDRH Oversight",
-                    description: "Pre-authorized parameter bounds for machine learning retraining without recurring supplemental clearances.",
-                    properties: { "Statutory Authority": "Section 515C FD&C Act", "Epistemic Weight": "0.982" },
-                    edges: [
-                      { relation: "governs", target: "Adaptive Deep Learning Radiomics" },
-                      { relation: "established by", target: "FDA 510(k) Pre-Market Notification" },
-                    ],
-                  })
-                }
-              >
-                <circle cx="0" cy="0" r="38" fill="#1b1c20" stroke="#83f0fd" strokeWidth="2" />
-                <circle cx="0" cy="0" r="46" fill="none" stroke="#83f0fd" strokeWidth="1" opacity="0.3" className="animate-ping" />
-                <text x="0" y="-4" fill="#ffffff" fontSize="11" fontWeight="bold" textAnchor="middle">
-                  PCCP Protocol
-                </text>
-                <text x="0" y="14" fill="#83f0fd" fontSize="9" textAnchor="middle" fontFamily="monospace">
-                  FDA-CDRH
-                </text>
-              </g>
+                {/* Nodes */}
+                {visibleNodes.map((node) => {
+                  const pos = positions[node.id];
+                  if (!pos) return null;
+                  const isSelected = node.id === selectedNodeId;
+                  const isContradicted = node.metadata?.status === "CONTRADICTED";
+                  const styleKey = isContradicted ? "CONTRADICTED_CLAIM" : node.type;
+                  const style = NODE_COLORS[styleKey] || NODE_COLORS.OTHER;
 
-              {/* Node 1 */}
-              <g
-                transform="translate(160, 120)"
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedNode({
-                    id: "node_rad_02",
-                    label: "Adaptive Deep Learning Radiomics",
-                    type: "CONCEPT",
-                    section: "Algorithmic Model",
-                    description: "Convolutional neural network for breast tissue segmentation across multi-vendor MRI scanners.",
-                    properties: { "AUC Performance": "0.962", "Calibration": "Multi-Vendor" },
-                    edges: [{ relation: "regulated by", target: "PCCP Protocol" }],
-                  })
-                }
-              >
-                <circle cx="0" cy="0" r="28" fill="#1b1c20" stroke="#c6c6cb" strokeWidth="1.5" />
-                <text x="0" y="4" fill="#ffffff" fontSize="9" textAnchor="middle">
-                  DL Radiomics
-                </text>
-              </g>
-
-              {/* Node 2 */}
-              <g
-                transform="translate(440, 130)"
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedNode({
-                    id: "node_510k_03",
-                    label: "FDA 510(k) Notification K231459",
-                    type: "SOURCE",
-                    section: "Primary Literature",
-                    description: "Predicate pre-market notification cleared for commercial diagnostic deployment.",
-                    properties: { "Filing ID": "K231459", "Clearance Date": "Aug 2024" },
-                    edges: [{ relation: "established", target: "PCCP Protocol" }],
-                  })
-                }
-              >
-                <circle cx="0" cy="0" r="30" fill="#1b1c20" stroke="#83f0fd" strokeWidth="1.5" />
-                <text x="0" y="4" fill="#ffffff" fontSize="9" textAnchor="middle">
-                  510(k) K231459
-                </text>
-              </g>
-
-              {/* Node 3 */}
-              <g
-                transform="translate(180, 320)"
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedNode({
-                    id: "node_mri_04",
-                    label: "MRI Coil Variance 14%",
-                    type: "CLAIM",
-                    section: "Empirical Divergence",
-                    description: "False-positive delta isolated across multi-vendor cohorts unless normalized in k-space.",
-                    properties: { "Variance": "14% Delta", "Sample Size": "N=4,200" },
-                    edges: [{ relation: "bounded by", target: "PCCP Protocol" }],
-                  })
-                }
-              >
-                <circle cx="0" cy="0" r="28" fill="#1b1c20" stroke="#f87171" strokeWidth="1.5" />
-                <text x="0" y="4" fill="#ffffff" fontSize="9" textAnchor="middle">
-                  Coil Variance
-                </text>
-              </g>
-
-              {/* Node 4 */}
-              <g
-                transform="translate(420, 330)"
-                className="cursor-pointer"
-                onClick={() =>
-                  setSelectedNode({
-                    id: "node_auc_05",
-                    label: "Non-Inferiority AUC ≥ 0.950",
-                    type: "CLAIM",
-                    section: "Clinical Threshold",
-                    description: "Statistical performance threshold required for autonomous diagnostic deployment.",
-                    properties: { "Threshold": "AUC 0.950", "Confidence": "99.8%" },
-                    edges: [{ relation: "governed by", target: "PCCP Protocol" }],
-                  })
-                }
-              >
-                <circle cx="0" cy="0" r="28" fill="#1b1c20" stroke="#83f0fd" strokeWidth="1.5" />
-                <text x="0" y="4" fill="#ffffff" fontSize="9" textAnchor="middle">
-                  AUC ≥ 0.950
-                </text>
-              </g>
-            </svg>
+                  return (
+                    <g
+                      key={node.id}
+                      transform={`translate(${pos.x}, ${pos.y})`}
+                      className="cursor-pointer"
+                      onClick={() => setSelectedNodeId(node.id)}
+                    >
+                      {isSelected && (
+                        <circle
+                          cx="0"
+                          cy="0"
+                          r={style.radius + 7}
+                          fill="none"
+                          stroke={style.stroke}
+                          strokeWidth="1.2"
+                          opacity="0.45"
+                        />
+                      )}
+                      <circle
+                        cx="0"
+                        cy="0"
+                        r={style.radius}
+                        fill="#1b1c20"
+                        stroke={style.stroke}
+                        strokeWidth={isSelected ? 2.5 : 1.5}
+                      />
+                      <text
+                        x="0"
+                        y={node.type === "TOPIC" ? "-3" : "3"}
+                        fill="#ffffff"
+                        fontSize={node.type === "TOPIC" ? "9.5" : "8.5"}
+                        fontWeight={node.type === "TOPIC" ? "bold" : "normal"}
+                        textAnchor="middle"
+                      >
+                        {truncateLabel(node.name, node.type === "TOPIC" ? 16 : 13)}
+                      </text>
+                      {node.type === "TOPIC" && (
+                        <text
+                          x="0"
+                          y="11"
+                          fill="#83f0fd"
+                          fontSize="7.5"
+                          textAnchor="middle"
+                          fontFamily="monospace"
+                        >
+                          TOPIC
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
           </div>
         </div>
 
-        {/* Right Column: Node Details Inspector (3 cols) */}
+        {/* Right Column: Live Entity Inspector (3 cols) */}
         <div className="lg:col-span-3 bg-white rounded-2xl border border-neutral-200/70 p-6 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-5">
           <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
             <span className="text-xs font-semibold text-neutral-900">Entity Inspector</span>
-            <span className="text-[10px] font-mono-meta uppercase tracking-wider text-[#006972] bg-[#006972]/10 px-2 py-0.5 rounded-full">
-              {selectedNode.type}
-            </span>
+            {activeNode && (
+              <span
+                className={`text-[10px] font-mono-meta uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                  (NODE_COLORS[activeNode.type] || NODE_COLORS.OTHER).badge
+                }`}
+              >
+                {activeNode.type}
+              </span>
+            )}
           </div>
 
-          <div>
-            <h3 className="font-title-sm text-base font-semibold text-neutral-900 leading-snug">
-              {selectedNode.label}
-            </h3>
-            <span className="text-[11px] font-mono-meta text-neutral-400 block mt-1">
-              {selectedNode.section}
-            </span>
-            <p className="text-xs text-neutral-500 mt-3 leading-relaxed font-light">
-              {selectedNode.description}
-            </p>
-          </div>
-
-          {/* Properties */}
-          <div className="pt-4 border-t border-neutral-100 flex flex-col gap-2">
-            <span className="text-[11px] font-mono-meta text-neutral-400 uppercase tracking-wider">
-              Properties
-            </span>
-            {Object.entries(selectedNode.properties || {}).map(([k, v]) => (
-              <div key={k} className="flex justify-between items-center text-xs py-1">
-                <span className="text-neutral-500">{k}</span>
-                <span className="font-medium text-neutral-900 font-mono-meta text-[11px]">{v}</span>
+          {activeNode ? (
+            <>
+              <div>
+                <h3 className="font-title-sm text-base font-semibold text-neutral-900 leading-snug break-words">
+                  {activeNode.name}
+                </h3>
+                <span className="text-[11px] font-mono-meta text-neutral-400 block mt-1">
+                  Indexed {formatResearchTimestamp(activeNode.createdAt)}
+                </span>
+                {activeNode.description && (
+                  <p className="text-xs text-neutral-600 mt-3 leading-relaxed font-light break-words">
+                    {activeNode.description}
+                  </p>
+                )}
               </div>
-            ))}
-          </div>
 
-          {/* Connected Edges */}
-          <div className="pt-4 border-t border-neutral-100 flex flex-col gap-2">
-            <span className="text-[11px] font-mono-meta text-neutral-400 uppercase tracking-wider">
-              Connected Relationships
-            </span>
-            <div className="flex flex-col gap-2">
-              {selectedNode.edges?.map((edge, i) => (
-                <div key={i} className="p-2.5 rounded-lg bg-neutral-50 text-xs flex flex-col">
-                  <span className="text-[10px] font-mono-meta text-[#006972] uppercase">{edge.relation}</span>
-                  <span className="font-medium text-neutral-800 truncate">{edge.target}</span>
+              {/* Metadata & Links */}
+              <div className="pt-4 border-t border-neutral-100 flex flex-col gap-2">
+                <span className="text-[11px] font-mono-meta text-neutral-400 uppercase tracking-wider">
+                  Properties
+                </span>
+                {activeNode.metadata?.status && (
+                  <div className="flex justify-between items-center text-xs py-1">
+                    <span className="text-neutral-500">Status</span>
+                    <span className="font-medium text-neutral-900 font-mono-meta text-[11px]">
+                      {activeNode.metadata.status}
+                    </span>
+                  </div>
+                )}
+                {activeNode.metadata?.confidence != null && (
+                  <div className="flex justify-between items-center text-xs py-1">
+                    <span className="text-neutral-500">Confidence</span>
+                    <span className="font-medium text-[#006972] font-mono-meta text-[11px]">
+                      {Math.round(
+                        activeNode.metadata.confidence <= 1
+                          ? activeNode.metadata.confidence * 100
+                          : activeNode.metadata.confidence
+                      )}
+                      %
+                    </span>
+                  </div>
+                )}
+                {activeNode.embeddingModel && (
+                  <div className="flex justify-between items-center text-xs py-1">
+                    <span className="text-neutral-500">Vector Model</span>
+                    <span className="font-medium text-neutral-800 font-mono-meta text-[10px] truncate max-w-[140px]">
+                      {activeNode.embeddingModel}
+                    </span>
+                  </div>
+                )}
+                {activeNode.metadata?.url && (
+                  <a
+                    href={activeNode.metadata.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs font-mono text-[#006972] hover:underline truncate pt-1"
+                  >
+                    {activeNode.metadata.url} ↗
+                  </a>
+                )}
+                {activeNode.metadata?.runId && (
+                  <Link
+                    href={`/reports/${activeNode.metadata.runId}`}
+                    className="text-xs font-medium text-[#006972] hover:underline pt-1"
+                  >
+                    Open Research Dossier →
+                  </Link>
+                )}
+              </div>
+
+              {/* Connected Edges */}
+              <div className="pt-4 border-t border-neutral-100 flex flex-col gap-2">
+                <span className="text-[11px] font-mono-meta text-neutral-400 uppercase tracking-wider">
+                  Connected Relationships ({connectedEdgesList.length})
+                </span>
+                <div className="flex flex-col gap-2 max-h-56 overflow-y-auto pr-1">
+                  {connectedEdgesList.length === 0 ? (
+                    <span className="text-xs text-neutral-400 italic">No linked edges found.</span>
+                  ) : (
+                    connectedEdgesList.map((edge) => (
+                      <button
+                        key={edge.id}
+                        type="button"
+                        onClick={() => edge.targetId && setSelectedNodeId(edge.targetId)}
+                        className="w-full text-left p-2.5 rounded-lg bg-neutral-50 hover:bg-neutral-100 text-xs flex flex-col transition-colors border border-neutral-100"
+                      >
+                        <span className="text-[10px] font-mono-meta text-[#006972] uppercase">
+                          {edge.direction === "out" ? "→" : "←"} {edge.relation}
+                        </span>
+                        <span className="font-medium text-neutral-800 line-clamp-2 leading-snug">
+                          {edge.targetName}
+                        </span>
+                      </button>
+                    ))
+                  )}
                 </div>
-              ))}
-            </div>
-          </div>
+              </div>
+            </>
+          ) : (
+            <p className="text-xs text-neutral-400 font-light">
+              Select any node on the graph canvas to inspect its empirical properties and relationships.
+            </p>
+          )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(deleteDocTarget)}
+        title="Delete Indexed Document"
+        description="Remove this document from the workspace corpus? Uploaded metadata will be removed."
+        itemLabel={deleteDocTarget?.originalName || deleteDocTarget?.fileName || ""}
+        confirmLabel="Delete Document"
+        cancelLabel="Keep Document"
+        variant="danger"
+        loading={deletingDoc}
+        onConfirm={confirmDeleteDoc}
+        onCancel={() => !deletingDoc && setDeleteDocTarget(null)}
+      />
     </div>
   );
 }

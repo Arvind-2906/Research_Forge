@@ -89,11 +89,16 @@ export class ReportController {
 
   static async downloadExport(req, res, next) {
     try {
-      const { filePath, fileName } = await ReportService.downloadExport(
+      const { filePath, buffer, contentType, fileName } = await ReportService.downloadExport(
         req.params.exportId,
         req.user.id
       );
-      res.download(filePath, fileName);
+      if (buffer) {
+        res.setHeader("Content-Type", contentType || "application/octet-stream");
+        res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+        return res.status(200).send(buffer);
+      }
+      return res.download(filePath, fileName);
     } catch (error) {
       next(error);
     }

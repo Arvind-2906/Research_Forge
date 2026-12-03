@@ -18,7 +18,9 @@ export const reportService = {
     } catch {
       // Fallback to checking reports list
       const res = await api.get(`/reports`);
-      const found = (res.data || []).find((r) => r.runId === runId);
+      const found = (res.data || res.items || []).find(
+        (r) => r.runId === runId || r.id === runId
+      );
       return found || null;
     }
   },
@@ -41,6 +43,18 @@ export const reportService = {
   async getExports(reportId) {
     const res = await api.get(`/reports/${reportId}/exports`);
     return res.data || [];
+  },
+
+  async downloadExport(exportId, fileName = "research-report.pdf") {
+    const blob = await api.getBlob(`/reports/exports/${exportId}/download`);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 };
 

@@ -27,7 +27,9 @@ function AuthForm() {
   useEffect(() => {
     const errCode = searchParams?.get("error");
     if (errCode) {
-      if (errCode === "state_mismatch") {
+      if (errCode === "session_expired") {
+        setError("Your session expired (2h idle / 4h max lifetime). Please sign in again.");
+      } else if (errCode === "state_mismatch") {
         setError("OAuth session expired or state mismatched. Please try signing in again.");
       } else if (errCode === "access_denied") {
         setError("Sign-in request was canceled.");

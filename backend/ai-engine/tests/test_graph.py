@@ -15,6 +15,7 @@ from graph.graph_builder import graph_builder, GraphBuilder
 from graph.workflows.research_workflow import create_research_workflow
 from graph.edges.routing import (
     route_after_planning,
+    route_after_contradiction,
     route_after_gap_analysis,
     route_after_quality_review,
 )
@@ -74,6 +75,7 @@ def test_routing_after_gap_analysis():
     # Scenario 1: Gaps found, under max iterations -> web_research
     state1: ResearchState = {
         "research_gaps": ["Missing data on qubit fidelity"],
+        "follow_up_queries": ["qubit fidelity benchmark"],
         "research_iterations": 1,
         "max_iterations": 2,
     }
@@ -102,6 +104,35 @@ def test_routing_after_quality_review():
         "quality_review": {"passed": True, "score": 92},
     }
     assert route_after_quality_review(state) == END
+
+
+def test_routing_after_contradiction():
+    """Verifies routing for autonomous vs human contradiction handling gate."""
+    conflicts = [{"topic": "Revenue", "claim_a": "10%", "claim_b": "2%"}]
+
+    assert route_after_contradiction({
+        "contradiction_gate": "autonomous",
+        "contradictions": conflicts,
+        "contradiction_approved": False,
+    }) == "coverage"
+
+    assert route_after_contradiction({
+        "contradiction_gate": "human",
+        "contradictions": [],
+        "contradiction_approved": False,
+    }) == "coverage"
+
+    assert route_after_contradiction({
+        "contradiction_gate": "human",
+        "contradictions": conflicts,
+        "contradiction_approved": False,
+    }) == "contradiction_approval_gate"
+
+    assert route_after_contradiction({
+        "contradiction_gate": "human",
+        "contradictions": conflicts,
+        "contradiction_approved": True,
+    }) == "coverage"
 
 
 @pytest.mark.asyncio

@@ -1,11 +1,25 @@
 import { DocumentService } from "../services/documentService.js";
-import { createDocumentSchema } from "../validators/documentValidator.js";
+import { createDocumentSchema, uploadDocumentSchema } from "../validators/documentValidator.js";
 
 export class DocumentController {
   static async create(req, res, next) {
     try {
       const validated = createDocumentSchema.parse(req.body);
       const document = await DocumentService.createDocument(req.user.id, validated);
+      res.status(201).json({ success: true, data: document });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async upload(req, res, next) {
+    try {
+      const workspaceId = req.body?.workspaceId || req.headers["x-workspace-id"];
+      const validated = uploadDocumentSchema.parse({
+        ...req.body,
+        workspaceId,
+      });
+      const document = await DocumentService.uploadAndIngest(req.user.id, validated);
       res.status(201).json({ success: true, data: document });
     } catch (error) {
       next(error);

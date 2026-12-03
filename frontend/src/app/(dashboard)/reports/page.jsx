@@ -4,22 +4,46 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { reportService } from "../../../services/reportService";
 import { researchService } from "../../../services/researchService";
+import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
 
 export default function ReportsPage() {
   const [reports, setReports] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     async function loadReports() {
+      setLoading(true);
+      setLoadError("");
       try {
         const [reportsData, runsRes] = await Promise.allSettled([
           reportService.list(),
           researchService.listRuns({ limit: 50 }),
         ]);
 
+        if (reportsData.status === "rejected" && runsRes.status === "rejected") {
+          setLoadError(
+            reportsData.reason?.message ||
+              "Unable to reach the backend server to load research dossiers."
+          );
+        }
+
         let list = [];
         if (reportsData.status === "fulfilled" && Array.isArray(reportsData.value?.data || reportsData.value)) {
-          list = [...(reportsData.value?.data || reportsData.value)];
+          const rawReports = reportsData.value?.data || reportsData.value;
+          list = rawReports.map((rep) => {
+            const meta = rep.metadata || {};
+            const rawConf = meta.confidence_score;
+            const conf = rawConf != null ? Math.round(rawConf <= 1 ? rawConf * 100 : rawConf) : rep.confidence;
+            return {
+              ...rep,
+              domain: (meta.domain || rep.domain || "Academic Research").replace(/_/g, " ").replace(/\b\w/g, (l) => l.toUpperCase()),
+              confidence: conf != null ? conf : 78,
+              sourcesCount: meta.sources_count ?? rep._count?.citations ?? meta.citation_count ?? rep.sourcesCount ?? 0,
+              publishedAt: formatResearchTimestamp(rep.createdAt || rep.updatedAt || rep.publishedAt),
+            };
+          });
         }
 
         const backendRuns = runsRes.status === "fulfilled" ? (runsRes.value?.data || runsRes.value?.items || []) : [];
@@ -45,7 +69,7 @@ export default function ReportsPage() {
               status: r.status === "COMPLETED" ? "PEER-VERIFIED" : "SYNTHESIS READY",
               confidence: r.confidence != null ? r.confidence : 78,
               sourcesCount: r.sourcesCount != null ? r.sourcesCount : 0,
-              publishedAt: r.createdAt ? new Date(r.createdAt).toLocaleDateString() : "Recently",
+              publishedAt: formatResearchTimestamp(r.createdAt || r.startedAt || r.updatedAt),
               author: "Research Lead",
             });
           }
@@ -54,6 +78,9 @@ export default function ReportsPage() {
         setReports(list);
       } catch (err) {
         console.warn("Reports list fetch error:", err);
+        setLoadError(err?.message || "Failed to load dossiers.");
+      } finally {
+        setLoading(false);
       }
     }
 
@@ -121,8 +148,20 @@ export default function ReportsPage() {
         </span>
       </div>
 
+      {loadError && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+          {loadError}
+        </div>
+      )}
+
       {/* Reports Grid */}
-      {filteredReports.length === 0 ? (
+      {loading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-pulse">
+          {[1, 2].map((i) => (
+            <div key={i} className="h-52 rounded-2xl bg-neutral-100 border border-neutral-200/70" />
+          ))}
+        </div>
+      ) : filteredReports.length === 0 ? (
         <div className="bg-white rounded-2xl border border-neutral-200/70 p-16 text-center shadow-xs flex flex-col items-center justify-center gap-3 max-w-xl mx-auto w-full">
           <div className="w-12 h-12 rounded-2xl bg-neutral-100 flex items-center justify-center text-neutral-400">
             <span className="material-symbols-outlined text-[24px]">article</span>

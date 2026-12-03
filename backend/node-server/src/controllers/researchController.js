@@ -53,7 +53,7 @@ export class ResearchController {
 
   static async resumeRun(req, res, next) {
     try {
-      const run = await ResearchService.resumeRun(req.params.runId, req.user.id);
+      const run = await ResearchService.resumeRun(req.params.runId, req.user.id, req.body || {});
       res.status(200).json({ success: true, data: run });
     } catch (error) {
       next(error);

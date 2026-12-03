@@ -177,6 +177,31 @@ class SourceExtractionOutput(BaseModel):
     extracted_sources: List[ExtractedSourceItem]
 
 
+PRIORITY_DOMAINS = (
+    "liquipedia.net",
+    "arxiv.org",
+    "github.com",
+    "huggingface.co",
+    "eur-lex.europa.eu",
+    "europa.eu",
+    "openai.com",
+    "deepseek.com",
+    "wikipedia.org",
+)
+
+
+def _source_rank_key(source: Dict[str, Any]) -> tuple:
+    """Ranks candidate sources by primary domain authority first, then relevance score."""
+    url = (source.get("url") or "").lower()
+    is_priority = 1 if any(dom in url for dom in PRIORITY_DOMAINS) else 0
+    raw_score = source.get("score")
+    try:
+        score_val = float(raw_score) if raw_score is not None else 0.0
+    except (TypeError, ValueError):
+        score_val = 0.0
+    return (is_priority, score_val)
+
+
 class SourceExtractionAgent:
     """Agent that ingests, cleans, and snapshots discovered web sources."""
 
@@ -188,12 +213,17 @@ class SourceExtractionAgent:
         max_extract: int = 8,
     ) -> SourceExtractionOutput:
         """Extracts deep content for top sources and creates database snapshots."""
-        logger.info(f"[SourceExtractionAgent] Extracting content for up to {max_extract} sources (run {run_id})")
+        if not sources:
+            logger.info(f"[SourceExtractionAgent] No new sources to extract for run {run_id}")
+            return SourceExtractionOutput(total_extracted=0, extracted_sources=[])
+
+        ranked_sources = sorted(sources, key=_source_rank_key, reverse=True)
+        logger.info(f"[SourceExtractionAgent] Extracting content for up to {max_extract} of {len(ranked_sources)} sources (run {run_id})")
         extracted_items: List[ExtractedSourceItem] = []
 
         await mcp_manager.initialize()
 
-        for s in sources[:max_extract]:
+        for s in ranked_sources[:max_extract]:
             url = s.get("url")
             if not url:
                 continue

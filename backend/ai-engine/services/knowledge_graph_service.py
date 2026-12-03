@@ -60,7 +60,7 @@ class KnowledgeGraphService:
             description=description,
             metadata=metadata,
             embedding=embedding,
-            embedding_model="sentence-transformers/all-MiniLM-L6-v2",
+            embedding_model=embedding_service.model_name,
         )
         return node
 
@@ -98,16 +98,20 @@ class KnowledgeGraphService:
 
         return results
 
-    async def populate_from_run(self, run_id: str, workspace_id: str) -> Dict[str, Any]:
+    async def populate_from_run(self, run_id: str, workspace_id: Optional[str] = None) -> Dict[str, Any]:
         """Auto-populates knowledge graph from claims, sources, and topic of a completed run."""
-        run = await run_repository.get_run_by_id(run_id)
+        run = await run_repository.get_run(run_id)
         if not run:
             raise ValueError(f"Research run '{run_id}' not found.")
+
+        target_workspace_id = workspace_id or run.get("workspaceId")
+        if not target_workspace_id:
+            raise ValueError(f"Workspace ID could not be resolved for run '{run_id}'.")
 
         # 1. Create a root Topic node for the research question
         topic_title = run.get("question") or "Research Topic"
         topic_node = await self.add_or_merge_node(
-            workspace_id=workspace_id,
+            workspace_id=target_workspace_id,
             name=topic_title[:120],
             node_type="TOPIC",
             description=run.get("question"),
@@ -119,15 +123,15 @@ class KnowledgeGraphService:
 
         # 2. Extract and create SOURCE nodes
         sources = await source_repository.get_sources_by_run(run_id)
-        source_node_map = {}
+        source_node_map: Dict[str, str] = {}
         for s in sources:
             src_name = s.get("title") or s.get("url") or "External Source"
             src_node = await self.add_or_merge_node(
-                workspace_id=workspace_id,
+                workspace_id=target_workspace_id,
                 name=src_name[:120],
                 node_type="SOURCE",
                 description=f"Source URL: {s.get('url', 'N/A')}",
-                metadata={"sourceId": s.get("id"), "url": s.get("url"), "runId": run_id},
+                metadata={"sourceId": s.get("id"), "url": s.get("url"), "domain": s.get("domain"), "runId": run_id},
             )
             source_node_map[s["id"]] = src_node["id"]
             created_nodes.append(src_node["id"])
@@ -141,13 +145,15 @@ class KnowledgeGraphService:
             )
             created_edges.append(edge["id"])
 
-        # 3. Extract and create CLAIM nodes
-        claims = await claim_repository.get_claims_by_run(run_id)
+        # 3. Extract and create CLAIM nodes with exact evidence attribution
+        claims = await claim_repository.get_claims_with_evidence(run_id)
         for c in claims:
             claim_text = c.get("claim", "")
+            if not claim_text:
+                continue
             claim_status = c.get("status", "VERIFIED")
             claim_node = await self.add_or_merge_node(
-                workspace_id=workspace_id,
+                workspace_id=target_workspace_id,
                 name=claim_text[:120],
                 node_type="CLAIM",
                 description=claim_text,
@@ -160,7 +166,7 @@ class KnowledgeGraphService:
             )
             created_nodes.append(claim_node["id"])
 
-            # Link TOPIC -> CLAIM (PART_OF)
+            # Link CLAIM -> TOPIC (PART_OF)
             edge1 = await knowledge_graph_repository.create_edge(
                 source_node_id=claim_node["id"],
                 target_node_id=topic_node["id"],
@@ -169,24 +175,38 @@ class KnowledgeGraphService:
             )
             created_edges.append(edge1["id"])
 
-            # If evidence has sourceId, link CLAIM -> SOURCE (SUPPORTS / CONTRADICTS)
+            # Link SOURCE -> CLAIM (SUPPORTS / CONTRADICTS) using matched evidence
             rel_type = "CONTRADICTS" if claim_status == "CONTRADICTED" else "SUPPORTS"
-            evidence_list = await claim_repository.get_evidence_for_claim(c["id"])
-            for ev in evidence_list:
-                snap_id = ev.get("snapshotId")
-                # find corresponding source
-                for s in sources:
-                    s_id = s.get("id")
-                    if s_id in source_node_map:
-                        edge2 = await knowledge_graph_repository.create_edge(
-                            source_node_id=source_node_map[s_id],
-                            target_node_id=claim_node["id"],
-                            relationship=rel_type,
-                            description=ev.get("supportingQuote") or "Evidence link",
-                            weight=float(ev.get("confidence") or 1.0),
-                        )
-                        created_edges.append(edge2["id"])
-                        break
+            for ev in c.get("evidence", []):
+                src_id = ev.get("sourceId")
+                if src_id and src_id not in source_node_map and ev.get("sourceUrl"):
+                    # Ensure evidence source has a graph node even if ResearchRunSource missed it
+                    ev_src_node = await self.add_or_merge_node(
+                        workspace_id=target_workspace_id,
+                        name=(ev.get("sourceTitle") or ev.get("sourceUrl") or "Source")[:120],
+                        node_type="SOURCE",
+                        description=f"Source URL: {ev.get('sourceUrl')}",
+                        metadata={"sourceId": src_id, "url": ev.get("sourceUrl"), "runId": run_id},
+                    )
+                    source_node_map[src_id] = ev_src_node["id"]
+                    created_nodes.append(ev_src_node["id"])
+                    ref_edge = await knowledge_graph_repository.create_edge(
+                        source_node_id=topic_node["id"],
+                        target_node_id=ev_src_node["id"],
+                        relationship="REFERENCES",
+                        description="Source referenced via verified evidence",
+                    )
+                    created_edges.append(ref_edge["id"])
+
+                if src_id and src_id in source_node_map:
+                    edge2 = await knowledge_graph_repository.create_edge(
+                        source_node_id=source_node_map[src_id],
+                        target_node_id=claim_node["id"],
+                        relationship=rel_type,
+                        description=ev.get("supportingQuote") or "Evidence link",
+                        weight=float(ev.get("linkConfidence") or c.get("confidence") or 1.0),
+                    )
+                    created_edges.append(edge2["id"])
 
         logger.info(
             f"[KG] Populated graph for run '{run_id}': "

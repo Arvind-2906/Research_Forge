@@ -33,7 +33,21 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
         max_results_per_query=5,
     )
 
-    discovered_sources = [s.model_dump() for s in output.sources]
+    existing_urls = {
+        s.get("url") for s in state.get("discovered_sources", []) if s.get("url")
+    }
+    discovered_sources = []
+    for s in output.sources:
+        item = s.model_dump()
+        url = item.get("url")
+        if url and url not in existing_urls:
+            existing_urls.add(url)
+            discovered_sources.append(item)
+
+    logger.info(
+        f"[GraphNode:WebResearch] Pass {current_iter} added {len(discovered_sources)} net-new URLs "
+        f"(filtered {len(output.sources) - len(discovered_sources)} already discovered)"
+    )
 
     return {
         "discovered_sources": discovered_sources,

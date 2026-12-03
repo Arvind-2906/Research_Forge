@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { researchService } from "../../../services/researchService";
 import { useWorkspace } from "../../../context/WorkspaceContext";
+import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
+import ConfirmModal from "../../../components/ui/ConfirmModal";
 
 function HistoryContent() {
   const searchParams = useSearchParams();
@@ -14,6 +16,8 @@ function HistoryContent() {
   const [runs, setRuns] = useState([]);
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const [selectedFilter, setSelectedFilter] = useState("all");
+  const [confirmState, setConfirmState] = useState(null); // { mode: "single" | "all", runId?: string, title?: string }
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   useEffect(() => {
     async function loadRuns() {
@@ -28,7 +32,7 @@ function HistoryContent() {
             const backendIds = new Set(backendRuns.map((r) => r.id));
             const cleaned = localRuns.filter((lr) => backendIds.has(lr.id));
             localStorage.setItem("rf_runs", JSON.stringify(cleaned));
-          } catch {}
+          } catch { }
         }
 
         const mapped = backendRuns.map((r) => ({
@@ -44,26 +48,42 @@ function HistoryContent() {
     loadRuns();
   }, [currentWorkspace?.id]);
 
-  const handleDeleteRun = async (runId) => {
-    if (!confirm("Are you sure you want to permanently delete this research run?")) return;
-    try {
-      await researchService.deleteRun(runId);
-      setRuns((prev) => prev.filter((r) => r.id !== runId));
-    } catch (err) {
-      console.warn("Delete error:", err);
-      // Fallback remove from local state
-      setRuns((prev) => prev.filter((r) => r.id !== runId));
-    }
+  const handleDeleteRun = (run) => {
+    setConfirmState({
+      mode: "single",
+      runId: run.id,
+      title: run.title || run.question || `Research Run #${run.id.slice(0, 8)}`,
+    });
   };
 
-  const handleClearAll = async () => {
-    if (!confirm("Permanently remove all created research runs from this workspace?")) return;
+  const handleClearAll = () => {
+    setConfirmState({
+      mode: "all",
+    });
+  };
+
+  const executeConfirmAction = async () => {
+    if (!confirmState) return;
+    setConfirmLoading(true);
     try {
-      await researchService.clearAllRuns();
-      setRuns([]);
-    } catch (err) {
-      console.warn("Clear all error:", err);
-      setRuns([]);
+      if (confirmState.mode === "single" && confirmState.runId) {
+        try {
+          await researchService.deleteRun(confirmState.runId);
+        } catch (err) {
+          console.warn("Delete error:", err);
+        }
+        setRuns((prev) => prev.filter((r) => r.id !== confirmState.runId));
+      } else if (confirmState.mode === "all") {
+        try {
+          await researchService.clearAllRuns();
+        } catch (err) {
+          console.warn("Clear all error:", err);
+        }
+        setRuns([]);
+      }
+      setConfirmState(null);
+    } finally {
+      setConfirmLoading(false);
     }
   };
 
@@ -112,11 +132,10 @@ function HistoryContent() {
                 key={f}
                 type="button"
                 onClick={() => setSelectedFilter(f)}
-                className={`px-3 py-1 rounded capitalize transition-colors ${
-                  selectedFilter === f
+                className={`px-3 py-1 rounded capitalize transition-colors ${selectedFilter === f
                     ? "bg-neutral-900 text-white font-medium shadow-xs"
                     : "text-neutral-500 hover:text-neutral-900"
-                }`}
+                  }`}
               >
                 {f}
               </button>
@@ -196,7 +215,7 @@ function HistoryContent() {
                         {runTitle}
                       </Link>
                       <span className="text-[11px] text-neutral-400 font-mono block mt-0.5">
-                        ID: #{r.id.slice(0, 12)} · {r.timeAgo || "Recently"}
+                        ID: #{r.id.slice(0, 12)} · {formatResearchTimestamp(r.createdAt || r.startedAt || r.updatedAt)}
                       </span>
                     </td>
                     <td className="py-4 px-6 text-neutral-600 font-medium">
@@ -204,16 +223,14 @@ function HistoryContent() {
                     </td>
                     <td className="py-4 px-6">
                       <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono-meta uppercase tracking-wider ${
-                          r.status === "COMPLETED"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-mono-meta uppercase tracking-wider ${r.status === "COMPLETED"
                             ? "bg-emerald-50 text-emerald-700 font-semibold"
                             : "bg-[#006972]/10 text-[#006972] font-semibold"
-                        }`}
+                          }`}
                       >
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            r.status === "COMPLETED" ? "bg-emerald-500" : "bg-[#006972] animate-pulse"
-                          }`}
+                          className={`w-1.5 h-1.5 rounded-full ${r.status === "COMPLETED" ? "bg-emerald-500" : "bg-[#006972] animate-pulse"
+                            }`}
                         />
                         {r.status || "COMPLETED"}
                       </span>
@@ -241,7 +258,7 @@ function HistoryContent() {
                         </Link>
                         <button
                           type="button"
-                          onClick={() => handleDeleteRun(r.id)}
+                          onClick={() => handleDeleteRun(r)}
                           className="p-1.5 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors"
                           title="Delete Research Run"
                         >
@@ -256,6 +273,27 @@ function HistoryContent() {
           </tbody>
         </table>
       </div>
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={
+          confirmState?.mode === "all"
+            ? "Clear Workspace Research History"
+            : "Delete Research Run"
+        }
+        description={
+          confirmState?.mode === "all"
+            ? "This will permanently delete all research runs, reports, and evidence traces in this workspace. This action cannot be undone."
+            : "Are you sure you want to permanently delete this research run and its generated dossier? This action cannot be undone."
+        }
+        itemLabel={confirmState?.title || ""}
+        confirmLabel={confirmState?.mode === "all" ? "Clear All Runs" : "Delete Permanently"}
+        cancelLabel="Keep Research"
+        variant="danger"
+        loading={confirmLoading}
+        onConfirm={executeConfirmAction}
+        onCancel={() => !confirmLoading && setConfirmState(null)}
+      />
     </div>
   );
 }
