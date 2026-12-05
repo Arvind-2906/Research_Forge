@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { config } from "../config/index.js";
+import { refreshJtiStore } from "./refreshJtiStore.js";
 
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60; // 15 minutes
 export const REFRESH_TOKEN_TTL_SECONDS = 2 * 60 * 60; // 2 hours idle window
@@ -150,15 +151,71 @@ export function issueTokenPair({ user, sessionId, sessionCreatedAt }) {
     windowInfo.absMaxMs
   );
 
+  const refreshJti = crypto.randomUUID();
   const refresh = signJwtToken(
     {
       type: "refresh",
       sub: user.id,
       sid: sessionId,
-      jti: crypto.randomUUID(),
+      jti: refreshJti,
     },
     REFRESH_TOKEN_TTL_SECONDS,
     windowInfo.absMaxMs
+  );
+
+  refreshJtiStore.registerActive(
+    sessionId,
+    refreshJti,
+    Math.max(60_000, windowInfo.remainingTotalSeconds * 1000)
+  );
+
+  return {
+    accessToken: access.token,
+    accessTokenExpiresAt: access.expiresAt,
+    refreshToken: refresh.token,
+    refreshTokenExpiresAt: refresh.expiresAt,
+    sessionMaxExpiresAt: new Date(windowInfo.absMaxMs).toISOString(),
+    remainingSeconds: windowInfo.remainingTotalSeconds,
+  };
+}
+
+/**
+ * Async variant of issueTokenPair that awaits Redis JTI persistence when available.
+ */
+export async function issueTokenPairAsync({ user, sessionId, sessionCreatedAt }) {
+  const windowInfo = computeSessionWindow(sessionCreatedAt);
+  if (windowInfo.expired) {
+    return null;
+  }
+
+  const access = signJwtToken(
+    {
+      type: "access",
+      sub: user.id,
+      sid: sessionId,
+      email: user.email,
+      name: user.name,
+    },
+    ACCESS_TOKEN_TTL_SECONDS,
+    windowInfo.absMaxMs
+  );
+
+  const refreshJti = crypto.randomUUID();
+  const refresh = signJwtToken(
+    {
+      type: "refresh",
+      sub: user.id,
+      sid: sessionId,
+      jti: refreshJti,
+    },
+    REFRESH_TOKEN_TTL_SECONDS,
+    windowInfo.absMaxMs
+  );
+
+  await refreshJtiStore.registerActiveAsync(
+    sessionId,
+    refreshJti,
+    Math.max(60_000, windowInfo.remainingTotalSeconds * 1000)
   );
 
   return {

@@ -5,8 +5,85 @@ import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
+import { assertDestructiveWorkspacePermission, assertWriteWorkspacePermission } from "../utils/rbac.js";
 
 export class ReportService {
+  static sanitizeExportFilename(rawName, fallback = "report.bin") {
+    if (!rawName || typeof rawName !== "string") return fallback;
+    const base = path.posix.basename(rawName.replace(/\\/g, "/"));
+    const cleaned = base.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[._]+|[._]+$/g, "");
+    if (!cleaned || cleaned.includes("..")) return fallback;
+    return cleaned;
+  }
+
+  static _isPathInsideRoot(candidatePath, rootPath) {
+    const rel = path.relative(rootPath, candidatePath);
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  }
+
+  static _getAllowedExportRoots() {
+    return [
+      path.resolve(process.cwd(), "storage/exports"),
+      path.resolve(process.cwd(), "../ai-engine/storage/exports"),
+    ];
+  }
+
+  static resolveContainedExportPath(storageKey, safeFileName) {
+    const allowedRoots = this._getAllowedExportRoots();
+    const isWithinAnyRoot = (targetPath) =>
+      allowedRoots.some((root) => this._isPathInsideRoot(targetPath, root));
+
+    if (storageKey) {
+      if (typeof storageKey !== "string" || storageKey.includes("\0")) {
+        throw new AppError("Invalid export storage path", 403, "EXPORT_PATH_FORBIDDEN");
+      }
+      if (/(^|[\\/])\.\.([\\/]|$)/.test(storageKey)) {
+        throw new AppError("Invalid export storage path", 403, "EXPORT_PATH_FORBIDDEN");
+      }
+
+      const candidates = path.isAbsolute(storageKey)
+        ? [path.resolve(storageKey)]
+        : [
+            path.resolve(process.cwd(), storageKey),
+            path.resolve(process.cwd(), "../ai-engine", storageKey),
+            ...allowedRoots.map((root) => path.resolve(root, storageKey)),
+          ];
+
+      const containedCandidates = candidates.filter((p) => isWithinAnyRoot(p));
+      if (containedCandidates.length === 0) {
+        // Permit cross-container absolute export paths only when strictly ending at storage/exports/<filename>
+        const normalizedPosix = storageKey.replace(/\\/g, "/");
+        if (!/\/storage\/exports\/[^/]+$/.test(normalizedPosix)) {
+          throw new AppError("Invalid export storage path", 403, "EXPORT_PATH_FORBIDDEN");
+        }
+      }
+
+      for (const candidate of containedCandidates) {
+        if (fs.existsSync(candidate)) {
+          const realCandidate = fs.realpathSync(candidate);
+          const realRoots = allowedRoots.map((r) => (fs.existsSync(r) ? fs.realpathSync(r) : r));
+          if (!realRoots.some((root) => this._isPathInsideRoot(realCandidate, root))) {
+            throw new AppError("Invalid export storage path", 403, "EXPORT_PATH_FORBIDDEN");
+          }
+          return realCandidate;
+        }
+      }
+    }
+
+    for (const root of allowedRoots) {
+      const candidate = path.resolve(root, safeFileName);
+      if (this._isPathInsideRoot(candidate, root) && fs.existsSync(candidate)) {
+        const realCandidate = fs.realpathSync(candidate);
+        const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+        if (this._isPathInsideRoot(realCandidate, realRoot)) {
+          return realCandidate;
+        }
+      }
+    }
+
+    return null;
+  }
+
   /**
    * Helper to ensure user has access to a report's workspace
    */
@@ -145,7 +222,8 @@ export class ReportService {
    * Updates report title or markdown content
    */
   static async updateReport(reportId, userId, data) {
-    await this.validateReportAccess(reportId, userId);
+    const { workspace } = await this.validateReportAccess(reportId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "report" });
 
     return prisma.researchReport.update({
       where: { id: reportId },
@@ -159,13 +237,20 @@ export class ReportService {
   }
 
   /**
-   * Deletes a report
+   * Deletes a report (OWNER, ADMIN, or parent run creator; VIEWER denied)
    */
   static async deleteReport(reportId, userId) {
-    await this.validateReportAccess(reportId, userId);
+    const { report, workspace } = await this.validateReportAccess(reportId, userId);
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      creatorId: report.run?.requestedById || null,
+      allowCreator: true,
+      resourceLabel: "report",
+    });
 
     await prisma.researchReport.delete({
-      where: { id: reportId },
+      where: { id: report.id },
     });
 
     return { success: true, message: "Report deleted successfully" };
@@ -200,7 +285,8 @@ export class ReportService {
    * Adds a new citation to a report
    */
   static async addCitation(reportId, userId, data) {
-    await this.validateReportAccess(reportId, userId);
+    const { workspace } = await this.validateReportAccess(reportId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "report citation" });
 
     let citationNumber = data.citationNumber;
     if (!citationNumber) {
@@ -232,7 +318,8 @@ export class ReportService {
    * Deletes a citation from a report
    */
   static async deleteCitation(reportId, citationId, userId) {
-    await this.validateReportAccess(reportId, userId);
+    const { workspace } = await this.validateReportAccess(reportId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "report citation" });
 
     const citation = await prisma.reportCitation.findFirst({
       where: { id: citationId, reportId },
@@ -253,7 +340,8 @@ export class ReportService {
    * Generates or queues an export for a report (PDF, DOCX, MARKDOWN, HTML)
    */
   static async createExport(reportId, userId, format) {
-    const { report } = await this.validateReportAccess(reportId, userId);
+    const { report, workspace } = await this.validateReportAccess(reportId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "report export" });
     const resolvedReportId = report.id;
 
     const validFormats = ["PDF", "DOCX", "MARKDOWN", "HTML"];
@@ -353,17 +441,9 @@ export class ReportService {
     }
 
     const ext = exportRecord.format === "MARKDOWN" ? "md" : exportRecord.format.toLowerCase();
-    const fileName = exportRecord.fileName || `report.${ext}`;
+    const fileName = this.sanitizeExportFilename(exportRecord.fileName, `report.${ext}`);
 
-    const candidatePaths = [
-      exportRecord.storageKey,
-      exportRecord.storageKey ? path.resolve(process.cwd(), exportRecord.storageKey) : null,
-      exportRecord.storageKey ? path.resolve(process.cwd(), "../ai-engine", exportRecord.storageKey) : null,
-      path.resolve(process.cwd(), "storage/exports", fileName),
-      path.resolve(process.cwd(), "../ai-engine/storage/exports", fileName),
-    ].filter(Boolean);
-
-    const filePath = candidatePaths.find((p) => fs.existsSync(p));
+    const filePath = this.resolveContainedExportPath(exportRecord.storageKey, fileName);
     if (filePath) {
       return {
         filePath,

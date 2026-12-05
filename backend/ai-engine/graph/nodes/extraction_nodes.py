@@ -13,6 +13,7 @@ async def source_extraction_node(state: ResearchState) -> Dict[str, Any]:
     """LangGraph node: Ingests, scrapes, and cleans full content from newly discovered sources."""
     run_id = state.get("run_id", "default_run")
     workspace_id = state.get("workspace_id")
+    user_id = state.get("user_id")
     discovered = state.get("discovered_sources", [])
     already_extracted_urls = {
         s.get("url") for s in state.get("extracted_sources", []) if s.get("url")
@@ -46,6 +47,7 @@ async def source_extraction_node(state: ResearchState) -> Dict[str, Any]:
         run_id=run_id,
         sources=sources_to_extract,
         workspace_id=workspace_id,
+        user_id=user_id,
         max_extract=8,
     )
 

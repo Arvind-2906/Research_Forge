@@ -5,6 +5,12 @@ import { AIEngineClient } from "./aiEngineClient.js";
 import { WorkspaceService } from "./workspaceService.js";
 import { KnowledgeGraphService } from "./knowledgeGraphService.js";
 import { logger } from "../utils/logger.js";
+import { assertDestructiveWorkspacePermission, assertWriteWorkspacePermission } from "../utils/rbac.js";
+import {
+  sanitizeUploadFilename,
+  decodeAndMeasureBase64,
+  MAX_DOCUMENT_UPLOAD_BYTES,
+} from "../validators/documentValidator.js";
 
 export class DocumentService {
   /**
@@ -44,9 +50,10 @@ export class DocumentService {
       include: { members: { where: { userId } } },
     });
 
-    if (!workspace || (workspace.ownerId !== userId && workspace.members.length === 0)) {
-      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+    if (!workspace) {
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
     }
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "document" });
 
     const created = await prisma.documentAsset.create({
       data: {
@@ -109,30 +116,57 @@ export class DocumentService {
         where: { id: data.workspaceId },
         include: { members: { where: { userId } } },
       });
+      if (!workspace) {
+        throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+      }
     }
     if (!workspace) {
       workspace = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
     }
 
-    const isOwner = workspace.ownerId === userId;
-    const isMember = workspace.members?.length > 0;
-    if (!isOwner && !isMember) {
-      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "document" });
+
+    const sanitizedOriginalName = sanitizeUploadFilename(data.fileName);
+    if (!sanitizedOriginalName) {
+      throw new AppError("Invalid or unsupported upload filename", 400, "INVALID_FILENAME");
     }
 
-    const safeFileName = `${Date.now()}-${data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+    let resolvedByteSize = data.fileSize || 0;
+    if (data.contentBase64) {
+      const decoded = decodeAndMeasureBase64(data.contentBase64);
+      if (!decoded.valid || decoded.bytes > MAX_DOCUMENT_UPLOAD_BYTES) {
+        throw new AppError(
+          "Document payload is invalid or exceeds maximum allowed size",
+          400,
+          "INVALID_DOCUMENT_PAYLOAD"
+        );
+      }
+      resolvedByteSize = decoded.bytes;
+    } else if (data.contentText) {
+      const textBytes = Buffer.byteLength(data.contentText, "utf8");
+      if (textBytes > MAX_DOCUMENT_UPLOAD_BYTES) {
+        throw new AppError(
+          "Document text exceeds maximum allowed size",
+          400,
+          "INVALID_DOCUMENT_PAYLOAD"
+        );
+      }
+      resolvedByteSize = textBytes;
+    }
+
+    const safeFileName = `${Date.now()}-${sanitizedOriginalName}`;
     const docRecord = await prisma.documentAsset.create({
       data: {
         workspaceId: workspace.id,
         projectId: resolvedProjectId,
         runId: resolvedRun ? resolvedRun.id : null,
         fileName: safeFileName,
-        originalName: data.fileName,
+        originalName: sanitizedOriginalName,
         mimeType: data.mimeType || "application/octet-stream",
-        fileSize: BigInt(data.fileSize || 0),
+        fileSize: BigInt(resolvedByteSize),
         storageKey: `rag://${workspace.id}/${safeFileName}`,
         metadata: {
-          originalSize: data.fileSize || 0,
+          originalSize: resolvedByteSize,
           ...(resolvedRun ? { runId: resolvedRun.id } : {}),
         },
         uploadedById: userId,
@@ -142,7 +176,7 @@ export class DocumentService {
 
     try {
       const ragRes = await AIEngineClient.post("/api/v1/rag/ingest", {
-        filename: data.fileName,
+        filename: sanitizedOriginalName,
         content_base64: data.contentBase64,
         content_text: data.contentText,
         workspace_id: workspace.id,
@@ -326,10 +360,17 @@ export class DocumentService {
   }
 
   /**
-   * Deletes a document record
+   * Deletes a document record (OWNER, ADMIN, or uploader; VIEWER denied)
    */
   static async deleteDocument(documentId, userId) {
-    await this.validateDocumentAccess(documentId, userId);
+    const { document, workspace } = await this.validateDocumentAccess(documentId, userId);
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      creatorId: document.uploadedById,
+      allowCreator: true,
+      resourceLabel: "document",
+    });
 
     await prisma.documentAsset.delete({
       where: { id: documentId },
@@ -342,7 +383,8 @@ export class DocumentService {
    * Triggers processing/parsing of a document
    */
   static async processDocument(documentId, userId) {
-    await this.validateDocumentAccess(documentId, userId);
+    const { workspace } = await this.validateDocumentAccess(documentId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "document" });
 
     const updated = await prisma.documentAsset.update({
       where: { id: documentId },

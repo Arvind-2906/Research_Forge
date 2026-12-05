@@ -5,8 +5,10 @@ import Link from "next/link";
 import { knowledgeGraphService } from "../../../services/knowledgeGraphService";
 import { documentService } from "../../../services/documentService";
 import { researchService } from "../../../services/researchService";
+import { projectService } from "../../../services/projectService";
 import { useWorkspace } from "../../../context/WorkspaceContext";
 import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
+import { sanitizeMarkdownUrl } from "../../../lib/urlSecurity";
 import ConfirmModal from "../../../components/ui/ConfirmModal";
 
 const NODE_COLORS = {
@@ -101,8 +103,14 @@ export default function KnowledgeBasePage() {
   const fileInputRef = useRef(null);
 
   const [filterType, setFilterType] = useState("all");
+  const [scopeMode, setScopeMode] = useState("project"); // "project" | "individual"
+  const [projects, setProjects] = useState([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [selectedProjectRunId, setSelectedProjectRunId] = useState("all");
   const [runs, setRuns] = useState([]);
-  const [selectedRunId, setSelectedRunId] = useState("all");
+  const [selectedIndividualRunId, setSelectedIndividualRunId] = useState("");
+  const [metaLoaded, setMetaLoaded] = useState(false);
+
   const [docSearchQuery, setDocSearchQuery] = useState("");
   const [graphSearchQuery, setGraphSearchQuery] = useState("");
 
@@ -124,8 +132,25 @@ export default function KnowledgeBasePage() {
       ? currentWorkspace.id
       : undefined;
 
+  const projectRuns = useMemo(
+    () => runs.filter((r) => r.projectId === selectedProjectId),
+    [runs, selectedProjectId]
+  );
+
+  const activeProjectId =
+    scopeMode === "project" && selectedProjectId ? selectedProjectId : undefined;
+
   const activeRunId =
-    selectedRunId && selectedRunId !== "all" ? selectedRunId : undefined;
+    scopeMode === "individual"
+      ? selectedIndividualRunId || undefined
+      : selectedProjectRunId && selectedProjectRunId !== "all"
+      ? selectedProjectRunId
+      : undefined;
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) || null,
+    [projects, activeProjectId]
+  );
 
   const selectedRun = useMemo(
     () => runs.find((r) => r.id === activeRunId) || null,
@@ -133,32 +158,102 @@ export default function KnowledgeBasePage() {
   );
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const urlRunId = new URLSearchParams(window.location.search).get("runId");
-      if (urlRunId) {
-        setSelectedRunId(urlRunId);
+    let active = true;
+    const params =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const urlProjectId = params?.get("projectId") || "";
+    const urlRunId = params?.get("runId") || "";
+
+    async function loadScopeOptions() {
+      setMetaLoaded(false);
+      const [projRes, runsRes] = await Promise.allSettled([
+        projectService.list(workspaceId),
+        researchService.listRuns({ limit: 100 }),
+      ]);
+
+      if (!active) return;
+
+      const projList =
+        projRes.status === "fulfilled" && Array.isArray(projRes.value) ? projRes.value : [];
+      const runList =
+        runsRes.status === "fulfilled" && Array.isArray(runsRes.value?.data)
+          ? runsRes.value.data
+          : [];
+
+      setProjects(projList);
+      setRuns(runList);
+
+      const matchedUrlProject = urlProjectId
+        ? projList.find((p) => p.id === urlProjectId)
+        : null;
+      const matchedUrlRun = urlRunId ? runList.find((r) => r.id === urlRunId) : null;
+
+      if (matchedUrlProject) {
+        setScopeMode("project");
+        setSelectedProjectId(matchedUrlProject.id);
+        setSelectedProjectRunId(
+          matchedUrlRun && matchedUrlRun.projectId === matchedUrlProject.id
+            ? matchedUrlRun.id
+            : "all"
+        );
+        setSelectedIndividualRunId(matchedUrlRun?.id || runList[0]?.id || "");
+      } else if (urlRunId) {
+        setScopeMode("individual");
+        setSelectedIndividualRunId(urlRunId);
+        setSelectedProjectId(projList[0]?.id || "");
+        setSelectedProjectRunId("all");
+      } else if (projList.length > 0) {
+        setScopeMode("project");
+        setSelectedProjectId(projList[0].id);
+        setSelectedProjectRunId("all");
+        setSelectedIndividualRunId(runList[0]?.id || "");
+      } else if (runList.length > 0) {
+        setScopeMode("individual");
+        setSelectedIndividualRunId(runList[0].id);
+        setSelectedProjectId("");
+        setSelectedProjectRunId("all");
+      } else {
+        setScopeMode("project");
+        setSelectedProjectId("");
+        setSelectedProjectRunId("all");
+        setSelectedIndividualRunId("");
       }
+
+      setMetaLoaded(true);
     }
-    researchService
-      .listRuns({ limit: 50 })
-      .then((res) => {
-        const list = Array.isArray(res?.data) ? res.data : [];
-        setRuns(list);
-      })
-      .catch(() => {});
-  }, []);
+
+    loadScopeOptions();
+    return () => {
+      active = false;
+    };
+  }, [workspaceId]);
 
   const loadKnowledgeBase = useCallback(async () => {
+    if (!metaLoaded) return;
+
+    if (!activeRunId && !activeProjectId) {
+      setNodes([]);
+      setEdges([]);
+      setDocuments([]);
+      setSelectedNodeId(null);
+      setLoadingGraph(false);
+      return;
+    }
+
     setLoadingGraph(true);
     try {
       const [snapshotRes, docsRes] = await Promise.allSettled([
         knowledgeGraphService.getSnapshot({
           workspaceId,
-          runId: activeRunId,
+          ...(activeRunId ? { runId: activeRunId } : { projectId: activeProjectId }),
           type: filterType === "all" ? undefined : filterType,
           limit: 60,
         }),
-        documentService.list({ workspaceId, runId: activeRunId, limit: 50 }),
+        documentService.list({
+          workspaceId,
+          ...(activeRunId ? { runId: activeRunId } : { projectId: activeProjectId }),
+          limit: 50,
+        }),
       ]);
 
       if (snapshotRes.status === "fulfilled" && snapshotRes.value) {
@@ -181,7 +276,7 @@ export default function KnowledgeBasePage() {
     } finally {
       setLoadingGraph(false);
     }
-  }, [workspaceId, activeRunId, filterType]);
+  }, [metaLoaded, workspaceId, activeRunId, activeProjectId, filterType]);
 
   useEffect(() => {
     loadKnowledgeBase();
@@ -209,6 +304,7 @@ export default function KnowledgeBasePage() {
   }, [selectedNodeId, nodes]);
 
   const handleSyncCompleted = async () => {
+    if (!activeRunId && !activeProjectId) return;
     setSyncingRuns(true);
     setNotice(null);
     try {
@@ -218,11 +314,12 @@ export default function KnowledgeBasePage() {
           type: "success",
           text: `Synced "${truncateLabel(selectedRun?.question || "Selected Research", 48)}" (${res?.nodes_count || 0} nodes, ${res?.edges_count || 0} edges).`,
         });
-      } else {
-        const res = await knowledgeGraphService.syncCompleted(workspaceId);
+      } else if (activeProjectId) {
+        const res = await knowledgeGraphService.syncCompleted(workspaceId, activeProjectId);
+        const projName = selectedProject?.title || selectedProject?.name || "Selected Project";
         setNotice({
           type: "success",
-          text: `Synced ${res?.syncedRuns || 0} completed research run(s) (${res?.totalNodes || 0} nodes, ${res?.totalEdges || 0} edges).`,
+          text: `Synced ${res?.syncedRuns || 0} completed run(s) in "${truncateLabel(projName, 40)}" (${res?.totalNodes || 0} nodes, ${res?.totalEdges || 0} edges).`,
         });
       }
       await loadKnowledgeBase();
@@ -241,6 +338,14 @@ export default function KnowledgeBasePage() {
     if (!file) return;
     e.target.value = "";
 
+    if (!activeRunId && !activeProjectId) {
+      setNotice({
+        type: "error",
+        text: "Select a project or individual research run before uploading documents.",
+      });
+      return;
+    }
+
     if (file.size > 6 * 1024 * 1024) {
       setNotice({ type: "error", text: "Maximum supported file size is 6 MB." });
       return;
@@ -251,12 +356,13 @@ export default function KnowledgeBasePage() {
     try {
       const uploaded = await documentService.uploadFile({
         workspaceId,
+        projectId: !activeRunId ? activeProjectId : undefined,
         runId: activeRunId,
         file,
       });
       const scopeLabel = selectedRun
         ? `"${truncateLabel(selectedRun.question || "Selected Research", 38)}"`
-        : "Workspace Knowledge Base";
+        : `"${truncateLabel(selectedProject?.title || selectedProject?.name || "Selected Project", 38)}"`;
       setNotice({
         type: "success",
         text: `Indexed "${uploaded.originalName || file.name}" (${uploaded.metadata?.totalChunks || 0} vector chunks) into ${scopeLabel}.`,
@@ -295,7 +401,13 @@ export default function KnowledgeBasePage() {
     }
     setLoadingGraph(true);
     try {
-      const matched = await knowledgeGraphService.search(q, workspaceId, 35, activeRunId);
+      const matched = await knowledgeGraphService.search(
+        q,
+        workspaceId,
+        35,
+        activeRunId,
+        !activeRunId ? activeProjectId : undefined
+      );
       if (Array.isArray(matched) && matched.length > 0) {
         setNodes(matched);
         setSelectedNodeId(matched[0].id);
@@ -418,19 +530,19 @@ export default function KnowledgeBasePage() {
 
           <button
             type="button"
-            disabled={syncingRuns}
+            disabled={syncingRuns || (!activeRunId && !activeProjectId)}
             onClick={handleSyncCompleted}
             className="px-3.5 py-2 bg-white border border-neutral-200 text-neutral-700 rounded-xl text-xs font-medium hover:bg-neutral-50 transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-60"
             title={
               activeRunId
                 ? "Populate graph nodes & edges for the selected research run"
-                : "Populate graph nodes & edges from your completed research runs"
+                : "Populate graph nodes & edges from completed runs in the selected project"
             }
           >
             <span className={`material-symbols-outlined text-[15px] ${syncingRuns ? "animate-spin" : ""}`}>
               sync
             </span>
-            <span>{syncingRuns ? "Syncing..." : activeRunId ? "Sync Run" : "Sync Runs"}</span>
+            <span>{syncingRuns ? "Syncing..." : activeRunId ? "Sync Run" : "Sync Project"}</span>
           </button>
 
           <input
@@ -442,13 +554,15 @@ export default function KnowledgeBasePage() {
           />
           <button
             type="button"
-            disabled={uploadingDoc}
+            disabled={uploadingDoc || (!activeRunId && !activeProjectId)}
             onClick={() => fileInputRef.current?.click()}
             className="px-4 py-2 bg-[#121316] text-white rounded-xl text-xs font-medium hover:bg-neutral-800 transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-60"
             title={
               selectedRun
                 ? `Upload & index document specifically for "${truncateLabel(selectedRun.question, 40)}"`
-                : "Upload & index document into workspace Knowledge Base"
+                : selectedProject
+                ? `Upload & index document into project "${truncateLabel(selectedProject.title || selectedProject.name, 40)}"`
+                : "Select a project or research run to upload documents"
             }
           >
             <span className="material-symbols-outlined text-[15px]">
@@ -459,60 +573,150 @@ export default function KnowledgeBasePage() {
         </div>
       </div>
 
-      {/* Research Selector Bar */}
-      <div className="bg-white rounded-2xl border border-neutral-200/70 px-5 py-3.5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0 flex-1">
-          <span className="material-symbols-outlined text-[18px] text-[#006972] shrink-0">
-            biotech
-          </span>
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0 flex-1">
-            <label
-              htmlFor="kb-research-select"
-              className="text-xs font-semibold text-neutral-700 uppercase tracking-wider shrink-0"
-            >
-              Research Knowledge Base:
-            </label>
-            <select
-              id="kb-research-select"
-              value={selectedRunId}
-              onChange={(e) => {
-                setSelectedRunId(e.target.value);
+      {/* Project & Individual Research Scope Bar */}
+      <div className="bg-white rounded-2xl border border-neutral-200/70 px-5 py-3.5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
+          {/* Scope Switcher */}
+          <div className="flex bg-neutral-100 p-1 rounded-xl border border-neutral-200 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setScopeMode("project");
+                if (!selectedProjectId && projects.length > 0) {
+                  setSelectedProjectId(projects[0].id);
+                }
+                setSelectedProjectRunId("all");
                 setGraphSearchQuery("");
               }}
-              className="w-full sm:max-w-lg px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 font-medium focus:outline-none focus:border-[#006972]"
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${
+                scopeMode === "project"
+                  ? "bg-white text-neutral-900 shadow-sm"
+                  : "text-neutral-500 hover:text-neutral-900"
+              }`}
             >
-              <option value="all">
-                All Workspace Research ({runs.length} run{runs.length === 1 ? "" : "s"})
-              </option>
-              {runs.map((run) => (
-                <option key={run.id} value={run.id}>
-                  [{run.status}] {truncateLabel(run.question || run.title || "Untitled Research", 72)}
-                </option>
-              ))}
-            </select>
+              By Project
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScopeMode("individual");
+                if (!selectedIndividualRunId && runs.length > 0) {
+                  setSelectedIndividualRunId(activeRunId || runs[0].id);
+                }
+                setGraphSearchQuery("");
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${
+                scopeMode === "individual"
+                  ? "bg-white text-neutral-900 shadow-sm"
+                  : "text-neutral-500 hover:text-neutral-900"
+              }`}
+            >
+              Individual Research
+            </button>
           </div>
+
+          {scopeMode === "project" ? (
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0 flex-1">
+              <select
+                aria-label="Select project"
+                value={selectedProjectId}
+                onChange={(e) => {
+                  setSelectedProjectId(e.target.value);
+                  setSelectedProjectRunId("all");
+                  setGraphSearchQuery("");
+                }}
+                disabled={projects.length === 0}
+                className="w-full sm:w-auto sm:min-w-[220px] sm:max-w-xs px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 font-medium focus:outline-none focus:border-[#006972] disabled:opacity-60"
+              >
+                {projects.length === 0 ? (
+                  <option value="">No projects created yet</option>
+                ) : (
+                  projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {truncateLabel(p.title || p.name || "Untitled Project", 44)} (
+                      {p.runsCount ?? 0} runs)
+                    </option>
+                  ))
+                )}
+              </select>
+
+              {projects.length > 0 && (
+                <select
+                  aria-label="Visualize entire project or individual research inside project"
+                  value={selectedProjectRunId}
+                  onChange={(e) => {
+                    setSelectedProjectRunId(e.target.value);
+                    setGraphSearchQuery("");
+                  }}
+                  className="w-full sm:w-auto sm:min-w-[260px] sm:max-w-md px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 font-medium focus:outline-none focus:border-[#006972]"
+                >
+                  <option value="all">
+                    All Research in Project ({projectRuns.length}{" "}
+                    {projectRuns.length === 1 ? "run" : "runs"})
+                  </option>
+                  {projectRuns.map((run) => (
+                    <option key={run.id} value={run.id}>
+                      [{run.status}] {truncateLabel(run.question || run.title || "Untitled Research", 64)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <select
+                aria-label="Select individual research run"
+                value={selectedIndividualRunId}
+                onChange={(e) => {
+                  setSelectedIndividualRunId(e.target.value);
+                  setGraphSearchQuery("");
+                }}
+                disabled={runs.length === 0}
+                className="w-full sm:max-w-xl px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs text-neutral-900 font-medium focus:outline-none focus:border-[#006972] disabled:opacity-60"
+              >
+                {runs.length === 0 ? (
+                  <option value="">No research runs available</option>
+                ) : (
+                  runs.map((run) => (
+                    <option key={run.id} value={run.id}>
+                      [{run.status}] {truncateLabel(run.question || run.title || "Untitled Research", 64)} ·{" "}
+                      {run.project?.isUnassigned
+                        ? "Unallocated"
+                        : run.project?.title || "Project"}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {selectedRun ? (
+          {activeRunId ? (
             <>
               <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#006972]/10 text-[#006972] font-medium">
-                Scoped to selected research
+                Scoped to single research
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedRunId("all");
-                  setGraphSearchQuery("");
-                }}
-                className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 px-2 py-1 rounded-lg hover:bg-neutral-100 transition-colors"
-              >
-                Show All
-              </button>
+              {scopeMode === "project" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedProjectRunId("all");
+                    setGraphSearchQuery("");
+                  }}
+                  className="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 px-2 py-1 rounded-lg hover:bg-neutral-100 transition-colors"
+                >
+                  Back to Full Project
+                </button>
+              )}
             </>
+          ) : activeProjectId ? (
+            <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#006972]/10 text-[#006972] font-medium">
+              Scoped to project
+            </span>
           ) : (
             <span className="text-[11px] text-neutral-400">
-              Select a research run to isolate its graph & uploaded documents
+              Create a project or run research to build a knowledge graph
             </span>
           )}
         </div>
@@ -566,7 +770,9 @@ export default function KnowledgeBasePage() {
                   {documents.length === 0
                     ? activeRunId
                       ? "No documents uploaded for this research run yet. Upload PDF, DOCX, Markdown, or TXT files above to scope them here."
-                      : "No workspace documents uploaded yet. Upload PDF, DOCX, Markdown, or TXT files for vector RAG retrieval."
+                      : activeProjectId
+                      ? "No documents attached to this project yet. Upload PDF, DOCX, Markdown, or TXT files above to index them into this project."
+                      : "Select a project or research run to view or upload documents."
                     : "No matching documents found."}
                 </p>
               </div>
@@ -660,17 +866,28 @@ export default function KnowledgeBasePage() {
                   <p className="text-xs text-neutral-400 font-light leading-relaxed">
                     {activeRunId
                       ? "Sync this research run or upload a document while it is selected to populate its dedicated graph."
-                      : "Completed research runs automatically populate this graph with Topics, Sources, and Verified Claims."}
+                      : activeProjectId
+                      ? "Add research runs to this project, sync completed runs, or upload project documents to populate its knowledge graph."
+                      : "Create a project or run a research inquiry first to visualize its knowledge graph."}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={syncingRuns}
-                  onClick={handleSyncCompleted}
-                  className="px-4 py-2 rounded-lg bg-[#006972] hover:bg-[#00555d] text-white text-xs font-medium transition-colors"
-                >
-                  {syncingRuns ? "Syncing..." : activeRunId ? "Sync Selected Run" : "Sync Completed Runs Now"}
-                </button>
+                {(activeRunId || activeProjectId) ? (
+                  <button
+                    type="button"
+                    disabled={syncingRuns}
+                    onClick={handleSyncCompleted}
+                    className="px-4 py-2 rounded-lg bg-[#006972] hover:bg-[#00555d] text-white text-xs font-medium transition-colors"
+                  >
+                    {syncingRuns ? "Syncing..." : activeRunId ? "Sync Selected Run" : "Sync Project Runs"}
+                  </button>
+                ) : (
+                  <Link
+                    href="/projects"
+                    className="px-4 py-2 rounded-lg bg-[#006972] hover:bg-[#00555d] text-white text-xs font-medium transition-colors"
+                  >
+                    Go to Projects
+                  </Link>
+                )}
               </div>
             ) : (
               <svg className="w-full h-full" viewBox="0 0 640 480" fill="none">
@@ -834,16 +1051,23 @@ export default function KnowledgeBasePage() {
                     </span>
                   </div>
                 )}
-                {activeNode.metadata?.url && (
-                  <a
-                    href={activeNode.metadata.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs font-mono text-[#006972] hover:underline truncate pt-1"
-                  >
-                    {activeNode.metadata.url} ↗
-                  </a>
-                )}
+                {activeNode.metadata?.url && (() => {
+                  const safeUrl = sanitizeMarkdownUrl(activeNode.metadata.url);
+                  return safeUrl && safeUrl !== "#" ? (
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs font-mono text-[#006972] hover:underline truncate pt-1"
+                    >
+                      {activeNode.metadata.url} ↗
+                    </a>
+                  ) : (
+                    <span className="text-xs font-mono text-neutral-500 truncate pt-1">
+                      {activeNode.metadata.url}
+                    </span>
+                  );
+                })()}
                 {activeNode.metadata?.runId && (
                   <Link
                     href={`/reports/${activeNode.metadata.runId}`}

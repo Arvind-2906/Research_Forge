@@ -141,6 +141,7 @@ export class WorkspaceController {
       const validated = updateMemberRoleSchema.parse(req.body);
       const updated = await WorkspaceService.updateMemberRole(
         req.params.workspaceId,
+        req.user.id,
         req.params.memberId,
         validated.role
       );
@@ -152,7 +153,11 @@ export class WorkspaceController {
 
   static async removeMember(req, res, next) {
     try {
-      const result = await WorkspaceService.removeMember(req.params.workspaceId, req.params.memberId);
+      const result = await WorkspaceService.removeMember(
+        req.params.workspaceId,
+        req.user.id,
+        req.params.memberId
+      );
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

@@ -1,8 +1,20 @@
 import { z } from "zod";
 
+const safeHttpUrlSchema = z
+  .string()
+  .url("Image must be a valid URL")
+  .refine((val) => {
+    try {
+      const parsed = new URL(val);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "Image URL must use http or https protocol");
+
 export const updateUserProfileSchema = z.object({
   name: z.string().min(1, "Name cannot be empty").max(100).optional(),
-  image: z.string().url("Image must be a valid URL").optional().nullable(),
+  image: safeHttpUrlSchema.optional().nullable(),
 });
 
 export const updateUserPreferencesSchema = z.object({

@@ -29,7 +29,6 @@ export const auth = betterAuth({
     accountLinking: {
       enabled: true,
     },
-    skipStateCookieCheck: true,
   },
   advanced: {
     defaultCookieAttributes: {

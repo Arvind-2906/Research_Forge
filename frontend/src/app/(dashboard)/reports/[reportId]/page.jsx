@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { reportService } from "../../../../services/reportService";
 import { researchService } from "../../../../services/researchService";
 import { formatResearchTimestamp } from "../../../../lib/utils/dateFormat";
+import { sanitizeMarkdownUrl } from "../../../../lib/urlSecurity";
 
 // Helper component to parse and render Markdown content cleanly
 function MarkdownRenderer({ content, citations, onSelectCitation }) {
@@ -174,18 +175,27 @@ function MarkdownRenderer({ content, citations, onSelectCitation }) {
           </button>
         );
       } else if (match[2] && match[3]) {
-        // Markdown Link [text](url)
-        parts.push(
-          <a
-            key={`link-${matchStart}`}
-            href={match[3]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-teal-700 hover:text-teal-900 underline font-medium break-all"
-          >
-            {match[2]}
-          </a>
-        );
+        // Markdown Link [text](url) — strictly validate scheme against http/https/mailto
+        const safeHref = sanitizeMarkdownUrl(match[3]);
+        if (safeHref) {
+          parts.push(
+            <a
+              key={`link-${matchStart}`}
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-teal-700 hover:text-teal-900 underline font-medium break-all"
+            >
+              {match[2]}
+            </a>
+          );
+        } else {
+          parts.push(
+            <span key={`link-${matchStart}`} className="text-neutral-700 font-medium">
+              {match[2]}
+            </span>
+          );
+        }
       } else if (match[4]) {
         // Bold
         parts.push(<strong key={`b-${matchStart}`} className="font-semibold text-neutral-900">{match[4]}</strong>);
@@ -842,19 +852,22 @@ export default function ReportDetailPage() {
                     Source Title
                   </span>
                   <h4 className="text-sm font-medium text-neutral-900 leading-snug break-words">
-                    {activeCitation.url ? (
-                      <a
-                        href={activeCitation.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-teal-800 hover:text-teal-950 underline inline-flex items-center gap-1"
-                      >
-                        <span>{activeCitation.title}</span>
-                        <span className="material-symbols-outlined text-xs shrink-0">open_in_new</span>
-                      </a>
-                    ) : (
-                      activeCitation.title
-                    )}
+                    {(() => {
+                      const safeUrl = activeCitation.url ? sanitizeMarkdownUrl(activeCitation.url) : "";
+                      return safeUrl && safeUrl !== "#" ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-teal-800 hover:text-teal-950 underline inline-flex items-center gap-1"
+                        >
+                          <span>{activeCitation.title}</span>
+                          <span className="material-symbols-outlined text-xs shrink-0">open_in_new</span>
+                        </a>
+                      ) : (
+                        activeCitation.title
+                      );
+                    })()}
                   </h4>
                 </div>
 
@@ -911,21 +924,30 @@ export default function ReportDetailPage() {
                   </div>
                 )}
 
-                {activeCitation.url && (
-                  <div>
-                    <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
-                      Target URL
-                    </span>
-                    <a
-                      href={activeCitation.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-xs font-mono text-teal-700 hover:underline break-all block"
-                    >
-                      {activeCitation.url}
-                    </a>
-                  </div>
-                )}
+                {activeCitation.url && (() => {
+                  const safeUrl = sanitizeMarkdownUrl(activeCitation.url);
+                  return (
+                    <div>
+                      <span className="text-xs font-mono uppercase text-neutral-400 tracking-wider block mb-1">
+                        Target URL
+                      </span>
+                      {safeUrl && safeUrl !== "#" ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-mono text-teal-700 hover:underline break-all block"
+                        >
+                          {activeCitation.url}
+                        </a>
+                      ) : (
+                        <span className="text-xs font-mono text-neutral-500 break-all block">
+                          {activeCitation.url}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <p className="text-xs text-neutral-500 font-mono">No citation selected.</p>

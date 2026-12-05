@@ -212,21 +212,53 @@ class SourceRepository:
         query_embedding: List[float],
         run_id: Optional[str] = None,
         workspace_id: Optional[str] = None,
+        project_id: Optional[str] = None,
         top_k: int = 5,
         min_similarity: float = 0.2,
     ) -> List[Dict[str, Any]]:
-        """Performs cosine vector similarity search against 384-dimensional SourceChunk embeddings."""
+        """Performs tenant-isolated cosine vector similarity search against 384-d SourceChunk embeddings."""
+        normalized_run_id = (run_id or "").strip() or None
+        normalized_workspace_id = (workspace_id or "").strip() or None
+        normalized_project_id = (project_id or "").strip() or None
+        if not normalized_run_id and not normalized_workspace_id:
+            raise ValueError("search_similar_chunks requires a non-empty workspace_id or run_id.")
+
         embedding_val = np.array(query_embedding, dtype=np.float32)
         conditions = ["c.embedding IS NOT NULL"]
         params: List[Any] = [embedding_val]
+        join_clauses = [
+            'JOIN "SourceSnapshot" sn ON c."snapshotId" = sn.id',
+            'JOIN "ResearchSource" s ON sn."sourceId" = s.id',
+        ]
 
-        if run_id:
+        if normalized_run_id:
+            join_clauses.append('JOIN "ResearchRunSource" rns ON s.id = rns."sourceId"')
+            join_clauses.append('JOIN "ResearchRun" rr ON rns."runId" = rr.id')
+            join_clauses.append('JOIN "ResearchProject" rp ON rr."projectId" = rp.id')
             conditions.append('rns."runId" = %s')
-            params.append(run_id)
+            params.append(normalized_run_id)
+            if normalized_workspace_id:
+                conditions.append('rp."workspaceId" = %s')
+                params.append(normalized_workspace_id)
+            if normalized_project_id:
+                conditions.append('rr."projectId" = %s')
+                params.append(normalized_project_id)
+        elif normalized_project_id:
+            conditions.append(
+                '('
+                's.metadata->>\'project_id\' = %s '
+                'OR EXISTS ('
+                'SELECT 1 FROM "ResearchRunSource" rns_p '
+                'JOIN "ResearchRun" rr_p ON rns_p."runId" = rr_p.id '
+                'WHERE rns_p."sourceId" = s.id AND rr_p."projectId" = %s'
+                ')'
+                ')'
+            )
+            params.extend([normalized_project_id, normalized_project_id])
 
-        if workspace_id:
+        if normalized_workspace_id:
             conditions.append('s."workspaceId" = %s')
-            params.append(workspace_id)
+            params.append(normalized_workspace_id)
 
         params.extend([embedding_val, min_similarity, top_k])
 
@@ -235,9 +267,7 @@ class SourceRepository:
                    s.id AS "sourceId", s.url AS "sourceUrl", s.title AS "sourceTitle",
                    (1 - (c.embedding <=> %s)) AS similarity
             FROM "SourceChunk" c
-            JOIN "SourceSnapshot" sn ON c."snapshotId" = sn.id
-            JOIN "ResearchSource" s ON sn."sourceId" = s.id
-            LEFT JOIN "ResearchRunSource" rns ON s.id = rns."sourceId"
+            {" ".join(join_clauses)}
             WHERE {" AND ".join(conditions)}
               AND (1 - (c.embedding <=> %s)) >= %s
             ORDER BY similarity DESC
@@ -245,6 +275,21 @@ class SourceRepository:
         """
         async with db.get_connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
+                if normalized_run_id and normalized_workspace_id:
+                    await cur.execute(
+                        """
+                        SELECT rp."workspaceId" AS "workspaceId"
+                        FROM "ResearchRun" rr
+                        JOIN "ResearchProject" rp ON rr."projectId" = rp.id
+                        WHERE rr.id = %s
+                        LIMIT 1
+                        """,
+                        (normalized_run_id,),
+                    )
+                    run_row = await cur.fetchone()
+                    if run_row and run_row.get("workspaceId") != normalized_workspace_id:
+                        raise ValueError("Run does not belong to the requested workspace.")
+
                 await cur.execute(query, params)
                 return await cur.fetchall()
 

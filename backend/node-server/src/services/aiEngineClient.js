@@ -41,9 +41,15 @@ export class AIEngineClient {
   static async request(method, endpoint, data = null) {
     try {
       const url = `${this.baseURL}${endpoint.startsWith("/") ? endpoint : `/${endpoint}`}`;
+      const headers = { ...this.defaultHeaders };
+      const workspaceId = data?.workspace_id || data?.workspaceId;
+      const userId = data?.user_id || data?.userId;
+      if (workspaceId) headers["X-Workspace-Id"] = String(workspaceId);
+      if (userId) headers["X-User-Id"] = String(userId);
+
       const options = {
         method,
-        headers: this.defaultHeaders,
+        headers,
       };
 
       if (data && (method === "POST" || method === "PATCH" || method === "PUT")) {

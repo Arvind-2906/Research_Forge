@@ -14,6 +14,10 @@ export class WorkspaceService {
         owner: {
           select: { id: true, name: true, email: true, image: true },
         },
+        members: {
+          where: { userId },
+          select: { role: true },
+        },
         _count: {
           select: {
             members: true,
@@ -90,6 +94,10 @@ export class WorkspaceService {
         owner: {
           select: { id: true, name: true, email: true, image: true },
         },
+        members: {
+          where: { userId },
+          select: { role: true },
+        },
         _count: {
           select: {
             members: true,
@@ -106,7 +114,10 @@ export class WorkspaceService {
       workspaces = [defaultWs];
     }
 
-    return workspaces;
+    return workspaces.map((ws) => ({
+      ...ws,
+      currentUserRole: ws.ownerId === userId ? "OWNER" : ws.members?.[0]?.role || "MEMBER",
+    }));
   }
 
   /**
@@ -171,7 +182,7 @@ export class WorkspaceService {
     });
 
     if (!workspace) {
-      return this.getOrCreateDefaultWorkspace(userId);
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
     }
 
     const isMember =
@@ -243,29 +254,74 @@ export class WorkspaceService {
   }
 
   /**
-   * Lists members of a workspace
+   * Lists members of a workspace (ensuring workspace owner is represented)
    */
   static async listMembers(workspaceId) {
-    return prisma.workspaceMember.findMany({
-      where: { workspaceId },
-      include: {
-        user: {
-          select: { id: true, name: true, email: true, image: true },
+    const [workspace, members] = await Promise.all([
+      prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: {
+          owner: { select: { id: true, name: true, email: true, image: true } },
         },
-      },
-      orderBy: { joinedAt: "asc" },
-    });
+      }),
+      prisma.workspaceMember.findMany({
+        where: { workspaceId },
+        include: {
+          user: {
+            select: { id: true, name: true, email: true, image: true },
+          },
+        },
+        orderBy: { joinedAt: "asc" },
+      }),
+    ]);
+
+    if (!workspace) {
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+    }
+
+    const hasOwnerInList = members.some((m) => m.userId === workspace.ownerId);
+    if (!hasOwnerInList && workspace.owner) {
+      return [
+        {
+          id: `owner-${workspace.ownerId}`,
+          workspaceId,
+          userId: workspace.ownerId,
+          role: "OWNER",
+          joinedAt: workspace.createdAt,
+          user: workspace.owner,
+        },
+        ...members,
+      ];
+    }
+
+    return members;
   }
 
   /**
    * Adds or invites a member to a workspace
    */
   static async addMember(workspaceId, inviterId, memberData) {
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      include: { members: { where: { userId: inviterId } } },
+    });
+    if (!workspace) {
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+    }
+
+    const inviterRole =
+      workspace.ownerId === inviterId ? "OWNER" : workspace.members?.[0]?.role;
+    const requestedRole = memberData.role || "MEMBER";
+    if (requestedRole === "OWNER" && inviterRole !== "OWNER") {
+      throw new AppError("Only workspace owners can assign the OWNER role", 403, "OWNER_ONLY");
+    }
+
     let targetUserId = memberData.userId;
 
     if (!targetUserId && memberData.email) {
+      const normalizedEmail = memberData.email.trim().toLowerCase();
       const user = await prisma.user.findUnique({
-        where: { email: memberData.email },
+        where: { email: normalizedEmail },
       });
       if (!user) {
         throw new AppError(
@@ -275,6 +331,10 @@ export class WorkspaceService {
         );
       }
       targetUserId = user.id;
+    }
+
+    if (targetUserId === workspace.ownerId) {
+      throw new AppError("Workspace owner is already a member", 409, "MEMBER_EXISTS");
     }
 
     // Check if already a member
@@ -295,7 +355,7 @@ export class WorkspaceService {
       data: {
         workspaceId,
         userId: targetUserId,
-        role: memberData.role || "MEMBER",
+        role: requestedRole,
       },
       include: {
         user: {
@@ -310,18 +370,31 @@ export class WorkspaceService {
   /**
    * Updates a member's role
    */
-  static async updateMemberRole(workspaceId, memberId, newRole) {
-    const member = await prisma.workspaceMember.findUnique({
-      where: { id: memberId },
-      include: { workspace: true },
-    });
+  static async updateMemberRole(workspaceId, actorId, memberId, newRole) {
+    const [workspace, member] = await Promise.all([
+      prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: { members: { where: { userId: actorId } } },
+      }),
+      prisma.workspaceMember.findUnique({
+        where: { id: memberId },
+        include: { workspace: true },
+      }),
+    ]);
 
     if (!member || member.workspaceId !== workspaceId) {
       throw new AppError("Workspace member not found", 404, "MEMBER_NOT_FOUND");
     }
 
+    const actorRole =
+      workspace?.ownerId === actorId ? "OWNER" : workspace?.members?.[0]?.role;
+
     if (member.workspace.ownerId === member.userId && newRole !== "OWNER") {
       throw new AppError("Cannot demote the workspace owner", 400, "CANNOT_DEMOTE_OWNER");
+    }
+
+    if ((newRole === "OWNER" || member.role === "OWNER") && actorRole !== "OWNER") {
+      throw new AppError("Only workspace owners can assign or modify the OWNER role", 403, "OWNER_ONLY");
     }
 
     const updated = await prisma.workspaceMember.update({
@@ -340,11 +413,17 @@ export class WorkspaceService {
   /**
    * Removes a member from a workspace
    */
-  static async removeMember(workspaceId, memberId) {
-    const member = await prisma.workspaceMember.findUnique({
-      where: { id: memberId },
-      include: { workspace: true },
-    });
+  static async removeMember(workspaceId, actorId, memberId) {
+    const [workspace, member] = await Promise.all([
+      prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: { members: { where: { userId: actorId } } },
+      }),
+      prisma.workspaceMember.findUnique({
+        where: { id: memberId },
+        include: { workspace: true },
+      }),
+    ]);
 
     if (!member || member.workspaceId !== workspaceId) {
       throw new AppError("Workspace member not found", 404, "MEMBER_NOT_FOUND");
@@ -352,6 +431,12 @@ export class WorkspaceService {
 
     if (member.workspace.ownerId === member.userId) {
       throw new AppError("Cannot remove the workspace owner from their workspace", 400, "CANNOT_REMOVE_OWNER");
+    }
+
+    const actorRole =
+      workspace?.ownerId === actorId ? "OWNER" : workspace?.members?.[0]?.role;
+    if (member.role === "OWNER" && actorRole !== "OWNER") {
+      throw new AppError("Only workspace owners can remove another OWNER", 403, "OWNER_ONLY");
     }
 
     await prisma.workspaceMember.delete({

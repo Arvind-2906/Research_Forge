@@ -29,6 +29,7 @@ class MCPCallRequest(BaseModel):
     run_id: str
     user_id: Optional[str] = None
     workspace_id: Optional[str] = None
+    workspace_role: Optional[str] = None
 
 
 class MCPCallResponse(BaseModel):

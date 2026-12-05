@@ -1,6 +1,7 @@
 import { prisma } from "../services/prisma.js";
 import { AppError } from "./errorHandler.js";
 import { WorkspaceService } from "../services/workspaceService.js";
+import { logger } from "../utils/logger.js";
 
 /**
  * Middleware factory: Validates workspace membership and optional role requirements.
@@ -20,23 +21,30 @@ export function requireWorkspaceMember(allowedRoles = []) {
         (req.body && req.body.workspaceId) ||
         req.headers["x-workspace-id"];
 
+      let workspace = null;
       if (!workspaceId || workspaceId === "ws_default_01") {
         const userWs = await WorkspaceService.getOrCreateDefaultWorkspace(req.user.id);
-        workspaceId = userWs.id;
+        workspace = await prisma.workspace.findUnique({
+          where: { id: userWs.id },
+          include: {
+            members: {
+              where: { userId: req.user.id },
+            },
+          },
+        });
+      } else {
+        workspace = await prisma.workspace.findUnique({
+          where: { id: workspaceId },
+          include: {
+            members: {
+              where: { userId: req.user.id },
+            },
+          },
+        });
       }
 
-      // Fetch workspace and user's membership
-      let workspace = await prisma.workspace.findUnique({
-        where: { id: workspaceId },
-        include: {
-          members: {
-            where: { userId: req.user.id },
-          },
-        },
-      });
-
       if (!workspace) {
-        workspace = await WorkspaceService.getOrCreateDefaultWorkspace(req.user.id);
+        return next(new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND"));
       }
 
       // Check if user is the direct workspace owner or an explicit member
@@ -74,11 +82,10 @@ export function requireWorkspaceMember(allowedRoles = []) {
 
       next();
     } catch (error) {
-      next(
-        new AppError("Failed to verify workspace permissions", 500, "WORKSPACE_AUTH_ERROR", {
-          originalError: error.message,
-        })
-      );
+      logger.error("[WorkspaceAuth] Failed to verify workspace permissions", {
+        error: error.message,
+      });
+      next(new AppError("Failed to verify workspace permissions", 500, "WORKSPACE_AUTH_ERROR"));
     }
   };
 }

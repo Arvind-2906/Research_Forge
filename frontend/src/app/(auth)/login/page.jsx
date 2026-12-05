@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "../../../context/AuthContext";
+import { isDemoAuthEnabled } from "../../../lib/demoAuthGuard";
 
 function AuthForm() {
   const router = useRouter();
@@ -195,22 +196,24 @@ function AuthForm() {
               </div>
             )}
 
-            {/* Quick Demo Access Pill */}
-            <div className="mb-5">
-              <button
-                type="button"
-                onClick={handleDemoAccess}
-                className="w-full py-2.5 px-4 rounded-lg bg-[#faf9f5] hover:bg-neutral-100 border border-neutral-300 text-neutral-800 text-xs font-medium flex items-center justify-between transition-all group shadow-sm"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-[#006972] animate-pulse" />
-                  <span>Explore Demo Workspace (Instant Access)</span>
-                </div>
-                <span className="material-symbols-outlined text-[16px] text-neutral-400 group-hover:translate-x-0.5 transition-transform">
-                  arrow_forward
-                </span>
-              </button>
-            </div>
+            {/* Quick Demo Access Pill (disabled by default; explicit opt-in via NEXT_PUBLIC_ENABLE_DEMO_AUTH=true) */}
+            {isDemoAuthEnabled() && (
+              <div className="mb-5">
+                <button
+                  type="button"
+                  onClick={handleDemoAccess}
+                  className="w-full py-2.5 px-4 rounded-lg bg-[#faf9f5] hover:bg-neutral-100 border border-neutral-300 text-neutral-800 text-xs font-medium flex items-center justify-between transition-all group shadow-sm"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-[#006972] animate-pulse" />
+                    <span>Explore Demo Workspace (Instant Access)</span>
+                  </div>
+                  <span className="material-symbols-outlined text-[16px] text-neutral-400 group-hover:translate-x-0.5 transition-transform">
+                    arrow_forward
+                  </span>
+                </button>
+              </div>
+            )}
 
             <div className="relative flex items-center justify-center my-5">
               <div className="w-full h-px bg-neutral-200" />

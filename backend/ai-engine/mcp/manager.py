@@ -125,12 +125,49 @@ class MCPManager:
         except RoutingError as e:
             return MCPCallResponse(call_id="", status="FAILED", error=str(e))
 
-        # 3. Check permissions and approval requirements
+        # 3. Resolve persisted server/tool IDs & trusted workspace role, then evaluate permissions
+        server_id = None
+        tool_id = None
+        trusted_role = workspace_role
+        resolved_ws = workspace_id
+
+        try:
+            if resolved_ws or (user_id and run_id):
+                ws_ctx = await mcp_repository.resolve_workspace_context(
+                    run_id=run_id,
+                    user_id=user_id,
+                    workspace_id=resolved_ws,
+                )
+                resolved_ws = ws_ctx.get("workspace_id") or resolved_ws
+                # Prefer authoritative DB-resolved role over caller-provided hint
+                if ws_ctx.get("workspace_role"):
+                    trusted_role = ws_ctx["workspace_role"]
+
+            tool_rec = await mcp_repository.resolve_tool_record(
+                tool_name=tool_name,
+                workspace_id=resolved_ws,
+            )
+            if tool_rec:
+                server_id = tool_rec.get("serverId")
+                tool_id = tool_rec.get("toolId")
+        except Exception as lookup_err:
+            logger.warning(
+                f"[MCPManager] Persisted tool/role resolution failed for '{tool_name}': {type(lookup_err).__name__}"
+            )
+            if resolved_ws or user_id:
+                return MCPCallResponse(
+                    call_id="",
+                    status="FORBIDDEN",
+                    error="Unable to verify workspace membership or tool permissions.",
+                )
+
         decision = await permission_checker.evaluate_permission(
             tool_def=tool_def,
             run_id=run_id,
             user_id=user_id,
-            workspace_role=workspace_role,
+            workspace_role=trusted_role,
+            server_id=server_id,
+            tool_id=tool_id,
         )
 
         if not decision.is_allowed:
@@ -140,6 +177,8 @@ class MCPManager:
                     run_id=run_id,
                     tool_name=tool_name,
                     arguments=arguments,
+                    server_id=server_id,
+                    tool_id=tool_id,
                     approval_required=True,
                 )
                 approval = await mcp_repository.create_approval_request(
@@ -162,6 +201,10 @@ class MCPManager:
                     error=decision.reason,
                 )
             else:
+                logger.warning(
+                    f"[MCPManager] Denied MCP tool '{tool_name}' execution "
+                    f"(user_id={user_id}, workspace_role={trusted_role}): {decision.reason}"
+                )
                 return MCPCallResponse(
                     call_id="",
                     status="FORBIDDEN",
@@ -173,6 +216,8 @@ class MCPManager:
             run_id=run_id,
             tool_name=tool_name,
             arguments=arguments,
+            server_id=server_id,
+            tool_id=tool_id,
             approval_required=False,
         )
         call_id = tool_call["id"]

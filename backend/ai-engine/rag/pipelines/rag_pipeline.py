@@ -11,7 +11,7 @@ from rag.ingestion.document_parser import document_parser, ParsedDocument
 from rag.chunking.chunker import document_chunker, DocumentChunk
 from rag.retrieval.vector_search import vector_search_service, SearchRequest, RetrievalResult
 from embeddings.embedding_service import embedding_service
-from database.repositories import source_repository, event_repository
+from database.repositories import source_repository, event_repository, run_repository
 from utils.logger import logger
 
 
@@ -45,24 +45,32 @@ class RAGPipeline:
         mime_type: Optional[str] = None,
     ) -> IngestionResult:
         """Parses, chunks, embeds, and stores a document in Neon PostgreSQL."""
-        logger.info(f"[RAGPipeline] Ingesting document '{filename}' ({len(content)} bytes) for workspace {workspace_id}")
+        safe_filename = document_parser.sanitize_filename(filename)
+        if run_id:
+            run_row = await run_repository.get_run(run_id)
+            if not run_row:
+                raise ValueError("Referenced research run was not found.")
+            if run_row.get("workspaceId") != workspace_id:
+                raise ValueError("run_id does not belong to the requested workspace_id.")
+
+        logger.info(f"[RAGPipeline] Ingesting document '{safe_filename}' ({len(content)} bytes) for workspace {workspace_id}")
 
         # 1. Parse document bytes (PDF, DOCX, MD, TXT)
         parsed_doc: ParsedDocument = await document_parser.parse_bytes(
             content=content,
-            filename=filename,
+            filename=safe_filename,
             mime_type=mime_type,
         )
 
         # 2. Create or get ResearchSource in Neon PostgreSQL
-        canonical_url = f"doc://{workspace_id}/{filename}"
+        canonical_url = f"doc://{workspace_id}/{safe_filename}"
         db_source = await source_repository.get_or_create_source(
             workspace_id=workspace_id,
             url=canonical_url,
             title=parsed_doc.title,
             source_type="DOCUMENT",
             metadata={
-                "filename": filename,
+                "filename": safe_filename,
                 "mime_type": parsed_doc.mime_type,
                 "total_pages": parsed_doc.total_pages,
                 "project_id": project_id,

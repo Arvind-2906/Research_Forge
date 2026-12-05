@@ -30,7 +30,7 @@ async def create_memory_endpoint(
         logger.error(f"[Memory API] Failed to add memory: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create memory: {str(e)}",
+            detail="Failed to create memory due to an internal error.",
         )
 
 
@@ -42,11 +42,16 @@ async def search_memories_endpoint(
     """Executes pgvector similarity search across memories respecting scope boundaries."""
     try:
         return await memory_service.search_memories(req)
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
     except Exception as e:
         logger.error(f"[Memory API] Memory search failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Memory search failed: {str(e)}",
+            detail="Memory search failed due to an internal error.",
         )
 
 
@@ -70,11 +75,16 @@ async def list_memories_endpoint(
             memory_type=memory_type,
             limit=limit,
         )
+    except ValueError as ve:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(ve),
+        )
     except Exception as e:
         logger.error(f"[Memory API] Failed to list memories: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to list memories: {str(e)}",
+            detail="Failed to list memories due to an internal error.",
         )
 
 

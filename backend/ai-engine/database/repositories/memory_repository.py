@@ -159,11 +159,28 @@ class MemoryRepository:
         workspace_id: Optional[str] = None,
         project_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        workspace_ids: Optional[List[str]] = None,
         memory_type: Optional[str] = None,
         top_k: int = 5,
         min_similarity: float = 0.25,
     ) -> List[Dict[str, Any]]:
-        """Performs vector similarity search across memories respecting strict scope isolation."""
+        """Performs vector similarity search across memories with fail-closed multi-tenant isolation."""
+        norm_scope = (scope or "").strip().upper() or None
+        norm_ws = (workspace_id or "").strip() or None
+        norm_proj = (project_id or "").strip() or None
+        norm_user = (user_id or "").strip() or None
+        norm_ws_ids = [w.strip() for w in (workspace_ids or []) if isinstance(w, str) and w.strip()]
+
+        if norm_scope == "USER":
+            if not norm_user:
+                raise ValueError("search_memories with scope='USER' requires a non-empty user_id.")
+        elif norm_scope in ("WORKSPACE", "PROJECT"):
+            if not norm_ws and not norm_proj and not norm_ws_ids:
+                raise ValueError("search_memories requires workspace_id, project_id, or workspace_ids for shared scopes.")
+        else:
+            if not norm_ws and not norm_proj and not norm_user and not norm_ws_ids:
+                raise ValueError("search_memories requires at least one tenant anchor (workspace_id, project_id, workspace_ids, or user_id).")
+
         embedding_val = np.array(query_embedding, dtype=np.float32)
         conditions = [
             "m.embedding IS NOT NULL",
@@ -171,21 +188,34 @@ class MemoryRepository:
         ]
         params: List[Any] = [embedding_val]
 
-        if scope:
+        if norm_scope:
             conditions.append('m.scope = %s::"MemoryScope"')
-            params.append(scope)
+            params.append(norm_scope)
 
-        if workspace_id:
+        if norm_ws:
             conditions.append('m."workspaceId" = %s')
-            params.append(workspace_id)
+            params.append(norm_ws)
 
-        if project_id:
+        if norm_proj:
             conditions.append('m."projectId" = %s')
-            params.append(project_id)
+            params.append(norm_proj)
 
-        if user_id:
-            conditions.append('m."userId" = %s')
-            params.append(user_id)
+        if not norm_ws and not norm_proj and norm_user and norm_ws_ids and norm_scope is None:
+            conditions.append(
+                '((m.scope = \'USER\'::"MemoryScope" AND m."userId" = %s) '
+                'OR (m.scope IN (\'WORKSPACE\'::"MemoryScope", \'PROJECT\'::"MemoryScope") AND m."workspaceId" = ANY(%s)))'
+            )
+            params.extend([norm_user, norm_ws_ids])
+        elif not norm_ws and not norm_proj and norm_user and norm_scope is None:
+            conditions.append('(m.scope = \'USER\'::"MemoryScope" AND m."userId" = %s)')
+            params.append(norm_user)
+        else:
+            if norm_ws_ids and not norm_ws:
+                conditions.append('m."workspaceId" = ANY(%s)')
+                params.append(norm_ws_ids)
+            if norm_user and (norm_scope == "USER" or (not norm_ws and not norm_proj and not norm_ws_ids)):
+                conditions.append('m."userId" = %s')
+                params.append(norm_user)
 
         if memory_type:
             conditions.append('m.type = %s::"MemoryType"')
@@ -217,25 +247,35 @@ class MemoryRepository:
         memory_type: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Lists memories matching filter criteria."""
+        """Lists memories matching filter criteria with fail-closed tenant verification."""
+        norm_scope = (scope or "").strip().upper() or None
+        norm_ws = (workspace_id or "").strip() or None
+        norm_proj = (project_id or "").strip() or None
+        norm_user = (user_id or "").strip() or None
+
+        if norm_scope == "USER" and not norm_user:
+            raise ValueError("list_memories with scope='USER' requires user_id.")
+        if not norm_ws and not norm_proj and not norm_user:
+            raise ValueError("list_memories requires at least one tenant anchor (workspace_id, project_id, or user_id).")
+
         conditions = ['(m."expiresAt" IS NULL OR m."expiresAt" > NOW())']
         params: List[Any] = []
 
-        if scope:
+        if norm_scope:
             conditions.append('m.scope = %s::"MemoryScope"')
-            params.append(scope)
+            params.append(norm_scope)
 
-        if workspace_id:
+        if norm_ws:
             conditions.append('m."workspaceId" = %s')
-            params.append(workspace_id)
+            params.append(norm_ws)
 
-        if project_id:
+        if norm_proj:
             conditions.append('m."projectId" = %s')
-            params.append(project_id)
+            params.append(norm_proj)
 
-        if user_id:
+        if norm_user:
             conditions.append('m."userId" = %s')
-            params.append(user_id)
+            params.append(norm_user)
 
         if memory_type:
             conditions.append('m.type = %s::"MemoryType"')

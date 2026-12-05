@@ -5,6 +5,7 @@ Provides standardized logging formats with level control and context metadata.
 
 import json
 import logging
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -17,7 +18,19 @@ REDACTED_KEYS = {
     "api_key",
     "authorization",
     "client_secret",
+    "cookie",
 }
+
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+_DB_URL_CREDS_RE = re.compile(r"((?:postgres|postgresql|redis|rediss)://[^:/\s]+:)[^@\s]+(@)", re.IGNORECASE)
+
+
+def sanitize_log_text(text: str) -> str:
+    if not isinstance(text, str):
+        return str(text)
+    scrubbed = _BEARER_RE.sub(r"\1[REDACTED]", text)
+    scrubbed = _DB_URL_CREDS_RE.sub(r"\1[REDACTED]\2", scrubbed)
+    return scrubbed
 
 
 def sanitize_dict(data: dict, depth: int = 0) -> dict:
@@ -25,10 +38,20 @@ def sanitize_dict(data: dict, depth: int = 0) -> dict:
         return data
     sanitized = {}
     for k, v in data.items():
-        if k.lower() in REDACTED_KEYS:
+        lower_k = k.lower()
+        if (
+            lower_k in REDACTED_KEYS
+            or "secret" in lower_k
+            or "password" in lower_k
+            or "token" in lower_k
+            or "apikey" in lower_k
+            or "api_key" in lower_k
+        ):
             sanitized[k] = "[REDACTED]"
         elif isinstance(v, dict):
             sanitized[k] = sanitize_dict(v, depth + 1)
+        elif isinstance(v, str):
+            sanitized[k] = sanitize_log_text(v)
         else:
             sanitized[k] = v
     return sanitized
@@ -42,13 +65,13 @@ class JSONFormatter(logging.Formatter):
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "service": "ai-engine",
             "level": record.levelname,
-            "message": record.getMessage(),
+            "message": sanitize_log_text(record.getMessage()),
             "logger": record.name,
         }
         if hasattr(record, "meta") and isinstance(record.meta, dict):
             log_obj["meta"] = sanitize_dict(record.meta)
         if record.exc_info:
-            log_obj["exception"] = self.formatException(record.exc_info)
+            log_obj["exception"] = sanitize_log_text(self.formatException(record.exc_info))
         return json.dumps(log_obj)
 
 

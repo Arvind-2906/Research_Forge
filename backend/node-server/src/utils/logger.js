@@ -3,6 +3,8 @@
  * Provides consistent log levels, timestamps, and sensitive credential redaction.
  */
 
+import { sanitizeSecrets } from "./security.js";
+
 const LOG_LEVELS = {
   debug: 0,
   info: 1,
@@ -13,12 +15,13 @@ const LOG_LEVELS = {
 const CURRENT_LEVEL = process.env.NODE_ENV === "production" ? LOG_LEVELS.info : LOG_LEVELS.debug;
 
 function formatLog(level, message, meta = {}) {
-  const sanitizedMeta = sanitize(meta);
+  const safeMessage = sanitizeSecrets(message);
+  const sanitizedMeta = sanitizeSecrets(meta || {});
   const logEntry = {
     timestamp: new Date().toISOString(),
     service: "node-server",
     level,
-    message,
+    message: safeMessage,
     ...(Object.keys(sanitizedMeta).length > 0 ? { meta: sanitizedMeta } : {}),
   };
 
@@ -27,7 +30,7 @@ function formatLog(level, message, meta = {}) {
   }
 
   const metaStr = Object.keys(sanitizedMeta).length > 0 ? ` ${JSON.stringify(sanitizedMeta)}` : "";
-  return `[${logEntry.timestamp}] [${level.toUpperCase()}] ${message}${metaStr}`;
+  return `[${logEntry.timestamp}] [${level.toUpperCase()}] ${safeMessage}${metaStr}`;
 }
 
 const REDACTED_KEYS = new Set([

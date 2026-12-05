@@ -5,6 +5,8 @@ import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
 import { WorkspaceService } from "./workspaceService.js";
 import { KnowledgeGraphService } from "./knowledgeGraphService.js";
+import { UNASSIGNED_PROJECT_TITLE } from "./projectService.js";
+import { assertDestructiveWorkspacePermission, assertWriteWorkspacePermission } from "../utils/rbac.js";
 
 export class ResearchService {
   /**
@@ -63,7 +65,10 @@ export class ResearchService {
     if (!project) {
       const userWorkspace = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
       const existingProject = await prisma.researchProject.findFirst({
-        where: { workspaceId: userWorkspace.id },
+        where: {
+          workspaceId: userWorkspace.id,
+          title: { not: UNASSIGNED_PROJECT_TITLE },
+        },
         include: { workspace: { include: { members: { where: { userId } } } } },
       });
 
@@ -85,9 +90,11 @@ export class ResearchService {
     }
 
     const ws = project.workspace;
-    if (ws.ownerId !== userId && ws.members.length === 0) {
-      throw new AppError("Access denied to create runs in this project", 403, "PROJECT_FORBIDDEN");
-    }
+    assertWriteWorkspacePermission({
+      workspace: ws,
+      userId,
+      resourceLabel: "research run",
+    });
 
     const attachedDocIds = Array.isArray(data.documentIds)
       ? data.documentIds.filter((id) => typeof id === "string" && id.trim().length > 0)
@@ -399,6 +406,10 @@ export class ResearchService {
 
       return {
         ...r,
+        project:
+          r.project?.title === UNASSIGNED_PROJECT_TITLE
+            ? { ...r.project, title: "Unassigned", isUnassigned: true }
+            : r.project,
         title: r.question,
         sourcesCount,
         claimsCount: r._count?.claims || 0,
@@ -454,6 +465,7 @@ export class ResearchService {
    */
   static async startRun(runId, userId) {
     const { run, workspace } = await this.validateRunAccess(runId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research run" });
 
     // Only block if already running AND has an active graph thread
     if ((run.status === "PLANNING" || run.status === "RUNNING") && run.graphThreadId) {
@@ -517,7 +529,8 @@ export class ResearchService {
    * Pauses an active run
    */
   static async pauseRun(runId, userId) {
-    await this.validateRunAccess(runId, userId);
+    const { workspace } = await this.validateRunAccess(runId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research run" });
 
     const updated = await prisma.$transaction(async (tx) => {
       const r = await tx.researchRun.update({
@@ -556,7 +569,8 @@ export class ResearchService {
    * Resumes a paused run
    */
   static async resumeRun(runId, userId, options = {}) {
-    await this.validateRunAccess(runId, userId);
+    const { workspace } = await this.validateRunAccess(runId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research run" });
 
     const notes = typeof options?.notes === "string" ? options.notes.trim() : "";
     const updated = await prisma.$transaction(async (tx) => {
@@ -603,7 +617,8 @@ export class ResearchService {
    * Cancels a research run
    */
   static async cancelRun(runId, userId) {
-    await this.validateRunAccess(runId, userId);
+    const { workspace } = await this.validateRunAccess(runId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research run" });
 
     const updated = await prisma.$transaction(async (tx) => {
       const r = await tx.researchRun.update({
@@ -642,7 +657,8 @@ export class ResearchService {
    * Retries a failed or cancelled run
    */
   static async retryRun(runId, userId) {
-    await this.validateRunAccess(runId, userId);
+    const { workspace } = await this.validateRunAccess(runId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research run" });
 
     const updated = await prisma.researchRun.update({
       where: { id: runId },
@@ -801,35 +817,54 @@ export class ResearchService {
   }
 
   /**
-   * Deletes a single research run
+   * Deletes a single research run (OWNER, ADMIN, or run creator; VIEWER denied)
    */
   static async deleteRun(runId, userId) {
-    await this.validateRunAccess(runId, userId);
+    const { run, workspace } = await this.validateRunAccess(runId, userId);
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      creatorId: run.requestedById,
+      allowCreator: true,
+      resourceLabel: "research run",
+    });
     return prisma.researchRun.delete({
       where: { id: runId },
     });
   }
 
   /**
-   * Deletes all research runs accessible by the user
+   * Deletes all research runs inside an explicitly specified workspace (OWNER or ADMIN only)
    */
-  static async deleteAllRuns(userId) {
-    const runs = await prisma.researchRun.findMany({
-      where: {
-        OR: [
-          { requestedById: userId },
-          { project: { workspace: { ownerId: userId } } },
-          { project: { workspace: { members: { some: { userId } } } } },
-        ],
-      },
-      select: { id: true },
+  static async deleteAllRuns(userId, workspaceId) {
+    if (!workspaceId || typeof workspaceId !== "string" || workspaceId === "ws_default_01") {
+      throw new AppError(
+        "An explicit workspaceId is required to delete workspace runs",
+        400,
+        "MISSING_WORKSPACE_ID"
+      );
+    }
+
+    const workspace = await prisma.workspace.findUnique({
+      where: { id: workspaceId },
+      include: { members: { where: { userId } } },
     });
 
-    const runIds = runs.map((r) => r.id);
-    if (runIds.length === 0) return { count: 0 };
+    if (!workspace) {
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+    }
+
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      allowCreator: false,
+      resourceLabel: "workspace research runs",
+    });
 
     return prisma.researchRun.deleteMany({
-      where: { id: { in: runIds } },
+      where: {
+        project: { workspaceId },
+      },
     });
   }
 }

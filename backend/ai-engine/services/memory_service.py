@@ -31,6 +31,7 @@ class MemorySearchRequest(BaseModel):
     workspace_id: Optional[str] = None
     project_id: Optional[str] = None
     user_id: Optional[str] = None
+    workspace_ids: Optional[List[str]] = None
     memory_type: Optional[str] = None
     top_k: int = 5
     min_similarity: float = 0.25
@@ -105,6 +106,7 @@ class ScopedMemoryService:
             workspace_id=req.workspace_id,
             project_id=req.project_id,
             user_id=req.user_id,
+            workspace_ids=req.workspace_ids,
             memory_type=req.memory_type,
             top_k=req.top_k,
             min_similarity=req.min_similarity,

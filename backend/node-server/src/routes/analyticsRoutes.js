@@ -12,6 +12,7 @@ router.get("/runs", AnalyticsController.getRuns);
 router.get("/agents", AnalyticsController.getAgents);
 router.get("/models", AnalyticsController.getModels);
 router.get("/mcp", AnalyticsController.getMcp);
+router.get("/activity", AnalyticsController.getActivity);
 
 export default router;
 

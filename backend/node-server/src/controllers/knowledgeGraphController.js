@@ -131,7 +131,12 @@ export class KnowledgeGraphController {
   static async syncCompleted(req, res, next) {
     try {
       const workspaceId = req.body?.workspaceId || req.query.workspaceId || req.headers["x-workspace-id"];
-      const result = await KnowledgeGraphService.syncCompletedRuns(req.user.id, workspaceId);
+      const projectId = req.body?.projectId || req.query.projectId || null;
+      const result = await KnowledgeGraphService.syncCompletedRuns(
+        req.user.id,
+        workspaceId,
+        projectId
+      );
       res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);

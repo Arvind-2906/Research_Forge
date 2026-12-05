@@ -45,8 +45,15 @@ export default function SettingsPage() {
   const [consensusThreshold, setConsensusThreshold] = useState(85);
   const [contradictionGate, setContradictionGate] = useState("autonomous");
 
-  // Appearance
-  const [selectedTheme, setSelectedTheme] = useState("light-editorial");
+  // Workspace Members & Role Assignment
+  const [members, setMembers] = useState([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState("");
+  const [membersSuccess, setMembersSuccess] = useState("");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("MEMBER");
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [updatingMemberId, setUpdatingMemberId] = useState(null);
 
   // Load live model catalog from backend AI Engine
   useEffect(() => {
@@ -80,9 +87,6 @@ export default function SettingsPage() {
       typeof wsSettings.consensusThreshold === "number" ? wsSettings.consensusThreshold : 85
     );
     setContradictionGate(wsSettings.contradictionGate || "autonomous");
-    setSelectedTheme(
-      wsSettings.selectedTheme === "dark-obsidian" ? "dark-obsidian" : "light-editorial"
-    );
   }, [currentWorkspace?.id, currentWorkspace?.settings, catalog]);
 
   const handleSave = async () => {
@@ -102,7 +106,6 @@ export default function SettingsPage() {
           ingestionModel,
           synthesizerModel,
           failoverEnabled,
-          selectedTheme,
         },
       });
       setSaveStatus("saved");
@@ -112,6 +115,102 @@ export default function SettingsPage() {
       setSaveError(err?.message || "Failed to persist workspace settings.");
       setSaveStatus("error");
       setTimeout(() => setSaveStatus("idle"), 3500);
+    }
+  };
+
+  // Fetch workspace members when Workspace Members tab is open or workspace changes
+  const fetchMembers = async (wsId) => {
+    if (!wsId || wsId === "ws_default_01") return;
+    setMembersLoading(true);
+    setMembersError("");
+    try {
+      const list = await workspaceService.listMembers(wsId);
+      setMembers(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setMembersError(err?.message || "Failed to load workspace members.");
+    } finally {
+      setMembersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSection === "team-roles" && currentWorkspace?.id && currentWorkspace.id !== "ws_default_01") {
+      fetchMembers(currentWorkspace.id);
+    }
+  }, [activeSection, currentWorkspace?.id]);
+
+  const myMemberRecord = members.find((m) => m.userId === user?.id || m.user?.id === user?.id);
+  const currentUserRole =
+    (currentWorkspace?.ownerId && user?.id && currentWorkspace.ownerId === user.id)
+      ? "OWNER"
+      : myMemberRecord?.role || currentWorkspace?.currentUserRole || currentWorkspace?.role || "MEMBER";
+  const canManageMembers = currentUserRole === "OWNER" || currentUserRole === "ADMIN";
+  const assignableRoles = currentUserRole === "OWNER"
+    ? ["OWNER", "ADMIN", "MEMBER", "VIEWER"]
+    : ["ADMIN", "MEMBER", "VIEWER"];
+
+  const handleAddMember = async (e) => {
+    e.preventDefault();
+    const trimmedEmail = inviteEmail.trim();
+    if (!trimmedEmail || !currentWorkspace?.id || currentWorkspace.id === "ws_default_01") return;
+
+    setInviteLoading(true);
+    setMembersError("");
+    setMembersSuccess("");
+    try {
+      const created = await workspaceService.addMember(currentWorkspace.id, {
+        email: trimmedEmail,
+        role: inviteRole,
+      });
+      if (created) {
+        setMembers((prev) => [...prev, created]);
+      } else {
+        await fetchMembers(currentWorkspace.id);
+      }
+      setInviteEmail("");
+      setInviteRole("MEMBER");
+      setMembersSuccess(`Added ${trimmedEmail} as ${inviteRole}.`);
+      setTimeout(() => setMembersSuccess(""), 3500);
+    } catch (err) {
+      setMembersError(err?.message || "Failed to add member to workspace.");
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const handleRoleChange = async (memberId, nextRole) => {
+    if (!currentWorkspace?.id) return;
+    setUpdatingMemberId(memberId);
+    setMembersError("");
+    setMembersSuccess("");
+    try {
+      const updated = await workspaceService.updateMemberRole(currentWorkspace.id, memberId, nextRole);
+      setMembers((prev) =>
+        prev.map((m) => (m.id === memberId ? { ...m, role: updated?.role || nextRole } : m))
+      );
+      setMembersSuccess(`Updated member role to ${nextRole}.`);
+      setTimeout(() => setMembersSuccess(""), 3000);
+    } catch (err) {
+      setMembersError(err?.message || "Failed to update member role.");
+    } finally {
+      setUpdatingMemberId(null);
+    }
+  };
+
+  const handleRemoveMember = async (member) => {
+    if (!currentWorkspace?.id || !member?.id) return;
+    setUpdatingMemberId(member.id);
+    setMembersError("");
+    setMembersSuccess("");
+    try {
+      await workspaceService.removeMember(currentWorkspace.id, member.id);
+      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+      setMembersSuccess(`Removed ${member.user?.email || "member"} from workspace.`);
+      setTimeout(() => setMembersSuccess(""), 3000);
+    } catch (err) {
+      setMembersError(err?.message || "Failed to remove member.");
+    } finally {
+      setUpdatingMemberId(null);
     }
   };
 
@@ -162,7 +261,7 @@ export default function SettingsPage() {
           {[
             { id: "ai-preferences", label: "Model Orchestration", icon: "psychology" },
             { id: "epistemic-defaults", label: "Verification Defaults", icon: "verified" },
-            { id: "appearance", label: "Appearance & Theme", icon: "palette" },
+            { id: "team-roles", label: "Workspace Members", icon: "group" },
           ].map((item) => (
             <button
               key={item.id}
@@ -390,34 +489,200 @@ export default function SettingsPage() {
             </section>
           )}
 
-          {/* Section 3: Appearance */}
-          {activeSection === "appearance" && (
+          {/* Section 3: Workspace Members & Role Assignment */}
+          {activeSection === "team-roles" && (
             <section className="bg-white rounded-2xl border border-neutral-200/70 p-8 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.03)] flex flex-col gap-6">
-              <div>
-                <h2 className="font-title-sm text-lg font-semibold text-neutral-900">Appearance & Theme</h2>
-                <p className="text-xs text-neutral-500 mt-1 font-light">
-                  Calibrate ergonomic readability and typesetting scales for analytical dossiers.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="font-title-sm text-lg font-semibold text-neutral-900">
+                    Workspace Members &amp; Roles
+                  </h2>
+                  <p className="text-xs text-neutral-500 mt-1 font-light">
+                    Manage access control for <span className="font-medium text-neutral-700">{currentWorkspace?.name || "Active Workspace"}</span>.
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono bg-[#006972]/10 text-[#006972] border border-[#006972]/20">
+                  Your Role: {currentUserRole}
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {[
-                  { id: "light-editorial", title: "Light Editorial", desc: "Warm canvas with high-contrast serif typography." },
-                  { id: "dark-obsidian", title: "Dark Obsidian", desc: "Deep slate charcoal for low-light laboratory monitors." },
-                ].map((th) => (
-                  <div
-                    key={th.id}
-                    onClick={() => setSelectedTheme(th.id)}
-                    className={`p-5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between ${
-                      selectedTheme === th.id
-                        ? "bg-[#006972]/5 border-[#006972] shadow-sm"
-                        : "bg-neutral-50 border-neutral-200 hover:border-neutral-300"
-                    }`}
+              {membersError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {membersError}
+                </div>
+              )}
+
+              {membersSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-700">
+                  {membersSuccess}
+                </div>
+              )}
+
+              {/* Invite / Add Member Form */}
+              {canManageMembers ? (
+                <form
+                  onSubmit={handleAddMember}
+                  className="p-4 rounded-xl bg-[#faf9f5] border border-neutral-200/80 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
+                >
+                  <div className="flex-1 flex flex-col gap-1.5">
+                    <label className="text-[11px] font-mono-meta text-neutral-600 uppercase">
+                      User Email Address
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      placeholder="researcher@organization.com"
+                      className="w-full px-3 py-2 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-900 focus:outline-none focus:border-[#006972]"
+                    />
+                  </div>
+                  <div className="sm:w-40 flex flex-col gap-1.5">
+                    <label className="text-[11px] font-mono-meta text-neutral-600 uppercase">
+                      Assign Role
+                    </label>
+                    <select
+                      value={inviteRole}
+                      onChange={(e) => setInviteRole(e.target.value)}
+                      className="w-full px-3 py-2 bg-white rounded-lg border border-neutral-200 text-xs text-neutral-800 focus:outline-none focus:border-[#006972]"
+                    >
+                      {assignableRoles.map((r) => (
+                        <option key={r} value={r}>
+                          {r}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={inviteLoading || !currentWorkspace?.id || currentWorkspace.id === "ws_default_01"}
+                    className="px-4 py-2 bg-[#121316] text-white rounded-lg text-xs font-semibold hover:bg-neutral-800 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0"
                   >
-                    <div>
-                      <span className="text-xs font-semibold text-neutral-900 block mb-1">{th.title}</span>
-                      <p className="text-xs text-neutral-500 font-light leading-relaxed">{th.desc}</p>
-                    </div>
+                    <span className="material-symbols-outlined text-[16px]">person_add</span>
+                    <span>{inviteLoading ? "Adding..." : "Add Member"}</span>
+                  </button>
+                </form>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-600">
+                  Only workspace <span className="font-semibold">OWNER</span> or <span className="font-semibold">ADMIN</span> members can add users or modify roles.
+                </div>
+              )}
+
+              {/* Members Table */}
+              <div className="border border-neutral-200/80 rounded-xl overflow-hidden">
+                {membersLoading ? (
+                  <div className="p-6 text-center text-xs text-neutral-500">Loading workspace members...</div>
+                ) : members.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-neutral-500">
+                    No workspace members found.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-neutral-100">
+                    {members.map((member) => {
+                      const isWorkspaceOwner =
+                        member.userId === currentWorkspace?.ownerId ||
+                        member.user?.id === currentWorkspace?.ownerId;
+                      const isRowLocked =
+                        isWorkspaceOwner ||
+                        !canManageMembers ||
+                        (member.role === "OWNER" && currentUserRole !== "OWNER");
+                      const initials = (member.user?.name || member.user?.email || "U")
+                        .split(" ")
+                        .map((part) => part[0])
+                        .join("")
+                        .slice(0, 2)
+                        .toUpperCase();
+
+                      return (
+                        <div
+                          key={member.id}
+                          className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white hover:bg-neutral-50/60 transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-8 h-8 rounded-full bg-[#006972]/10 text-[#006972] flex items-center justify-center text-[11px] font-bold shrink-0">
+                              {initials}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-neutral-900 truncate">
+                                  {member.user?.name || "Workspace User"}
+                                </span>
+                                {isWorkspaceOwner && (
+                                  <span className="px-1.5 py-0.5 rounded bg-teal-50 text-[#006972] border border-teal-200/70 text-[10px] font-mono">
+                                    Primary Owner
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] text-neutral-500 truncate block">
+                                {member.user?.email || member.userId}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 self-end sm:self-auto">
+                            {isRowLocked ? (
+                              <span
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border ${
+                                  member.role === "OWNER"
+                                    ? "bg-teal-50 text-teal-800 border-teal-200"
+                                    : member.role === "ADMIN"
+                                    ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                                    : member.role === "VIEWER"
+                                    ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : "bg-neutral-100 text-neutral-700 border-neutral-200"
+                                }`}
+                              >
+                                {member.role}
+                              </span>
+                            ) : (
+                              <>
+                                <select
+                                  value={member.role}
+                                  disabled={updatingMemberId === member.id}
+                                  onChange={(e) => handleRoleChange(member.id, e.target.value)}
+                                  aria-label={`Role for ${member.user?.email || member.userId}`}
+                                  className="px-2.5 py-1.5 bg-white rounded-lg border border-neutral-200 text-xs font-medium text-neutral-800 focus:outline-none focus:border-[#006972] disabled:opacity-50"
+                                >
+                                  {assignableRoles.map((r) => (
+                                    <option key={r} value={r}>
+                                      {r}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={updatingMemberId === member.id}
+                                  onClick={() => handleRemoveMember(member)}
+                                  title="Remove member"
+                                  className="p-1.5 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">delete</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Role Capabilities Reference */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                {[
+                  { role: "OWNER", desc: "Full control, workspace deletion, and owner assignment." },
+                  { role: "ADMIN", desc: "Manage members, clear workspace runs, delete any resource." },
+                  { role: "MEMBER", desc: "Create research, upload documents, manage own artifacts." },
+                  { role: "VIEWER", desc: "Read-only access to runs, reports, and knowledge graphs." },
+                ].map((item) => (
+                  <div key={item.role} className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/70">
+                    <span className="text-[11px] font-mono font-semibold text-neutral-800 block">
+                      {item.role}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 font-light mt-0.5 block leading-snug">
+                      {item.desc}
+                    </span>
                   </div>
                 ))}
               </div>

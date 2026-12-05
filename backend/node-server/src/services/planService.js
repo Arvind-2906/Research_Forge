@@ -2,6 +2,7 @@ import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
+import { assertWriteWorkspacePermission } from "../utils/rbac.js";
 
 export class PlanService {
   /**
@@ -112,7 +113,8 @@ export class PlanService {
    * Updates plan content or objective (allowed while in DRAFT or pending approval)
    */
   static async updatePlan(planId, userId, data) {
-    const { plan } = await this.validatePlanAccess(planId, userId);
+    const { plan, workspace } = await this.validatePlanAccess(planId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research plan" });
 
     if (plan.status === "APPROVED") {
       throw new AppError("Cannot edit an already approved research plan", 400, "PLAN_ALREADY_APPROVED");
@@ -133,7 +135,8 @@ export class PlanService {
    * Approves a research plan and transitions run to RUNNING
    */
   static async approvePlan(planId, userId) {
-    const { plan, run } = await this.validatePlanAccess(planId, userId);
+    const { plan, run, workspace } = await this.validatePlanAccess(planId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research plan" });
 
     if (plan.status === "APPROVED") {
       return { plan, message: "Plan is already approved" };
@@ -189,7 +192,8 @@ export class PlanService {
    * Rejects a research plan
    */
   static async rejectPlan(planId, userId, reason = "") {
-    const { plan, run } = await this.validatePlanAccess(planId, userId);
+    const { plan, run, workspace } = await this.validatePlanAccess(planId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research plan" });
 
     const result = await prisma.$transaction(async (tx) => {
       const rejectedPlan = await tx.researchPlan.update({
@@ -239,7 +243,8 @@ export class PlanService {
    * Marks current plan as superseded and initiates plan regeneration
    */
   static async regeneratePlan(planId, userId) {
-    const { plan, run } = await this.validatePlanAccess(planId, userId);
+    const { plan, run, workspace } = await this.validatePlanAccess(planId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "research plan" });
 
     await prisma.$transaction(async (tx) => {
       await tx.researchPlan.update({

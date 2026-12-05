@@ -23,7 +23,15 @@ from schemas.execution import (
 )
 from services.llm_service import llm_service
 from services.knowledge_graph_service import knowledge_graph_service
-from utils.logger import logger
+from utils.logger import logger, sanitize_log_text
+
+
+def _format_safe_run_error(exc: Exception) -> str:
+    """Returns a user-safe error summary for persistence/SSE without leaking stack/DB internals."""
+    if isinstance(exc, HTTPException):
+        detail = str(exc.detail or "Research run failed.")
+        return sanitize_log_text(detail)[:300]
+    return "Research run failed due to an internal execution error."
 
 
 NODE_PROGRESS_MAP = {
@@ -394,10 +402,11 @@ class ExecutionService:
             )
         except Exception as e:
             logger.error(f"[ExecutionService] Error in run {run_id}: {e}", exc_info=True)
+            safe_error = _format_safe_run_error(e)
             await run_repository.update_status(
                 run_id=run_id,
                 status="FAILED",
-                error_message=str(e),
+                error_message=safe_error,
             )
             await event_repository.create_event(
                 run_id=run_id,
@@ -405,15 +414,15 @@ class ExecutionService:
                 message="Run status changed to FAILED",
                 agent_name="Orchestrator",
                 severity="ERROR",
-                payload={"new_status": "FAILED", "error": str(e)},
+                payload={"new_status": "FAILED", "error": safe_error},
             )
             await event_repository.create_event(
                 run_id=run_id,
                 event_type="run.failed",
-                message=f"Research run failed: {str(e)}",
+                message=f"Research run failed: {safe_error}",
                 agent_name="Orchestrator",
                 severity="ERROR",
-                payload={"error": str(e)},
+                payload={"error": safe_error},
             )
         finally:
             if override_token is not None:
@@ -593,10 +602,11 @@ class ExecutionService:
             )
         except Exception as e:
             logger.error(f"[ExecutionService] Resumed run {run_id} error: {e}", exc_info=True)
+            safe_error = _format_safe_run_error(e)
             await run_repository.update_status(
                 run_id=run_id,
                 status="FAILED",
-                error_message=str(e),
+                error_message=safe_error,
             )
             await event_repository.create_event(
                 run_id=run_id,
@@ -604,15 +614,15 @@ class ExecutionService:
                 message="Run status changed to FAILED",
                 agent_name="Orchestrator",
                 severity="ERROR",
-                payload={"new_status": "FAILED", "error": str(e)},
+                payload={"new_status": "FAILED", "error": safe_error},
             )
             await event_repository.create_event(
                 run_id=run_id,
                 event_type="run.failed",
-                message=f"Research run failed: {str(e)}",
+                message=f"Research run failed: {safe_error}",
                 agent_name="Orchestrator",
                 severity="ERROR",
-                payload={"error": str(e)},
+                payload={"error": safe_error},
             )
         finally:
             if override_token is not None:

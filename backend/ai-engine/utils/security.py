@@ -34,10 +34,104 @@ BLOCKED_HOSTNAMES = {
     "instance-data",
 }
 
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Returns True only if the IP (including IPv4-mapped IPv6) is globally routable."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return _is_public_ip(ip.ipv4_mapped)
+
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or not ip.is_global
+    ):
+        return False
+
+    for net in PRIVATE_NETWORKS:
+        if ip in net:
+            return False
+
+    return True
+
+
+def resolve_and_validate_url(url: str) -> tuple[str, str] | None:
+    """Validates a URL against SSRF and returns (normalized_hostname, validated_public_ip) or None."""
+    if not url or not isinstance(url, str):
+        return None
+
+    url = url.strip()
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            return None
+
+        # Reject embedded credentials (user:pass@host) used in parser-confusion SSRF
+        if parsed.username or parsed.password:
+            return None
+
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        if not hostname or hostname in BLOCKED_HOSTNAMES:
+            return None
+
+        if (
+            hostname.endswith(".local")
+            or hostname.endswith(".internal")
+            or hostname.endswith(".localhost")
+            or hostname.endswith(".arpa")
+        ):
+            return None
+
+        # Check if hostname directly represents an IP literal (IPv4 or IPv6)
+        try:
+            ip = ipaddress.ip_address(hostname)
+            if not _is_public_ip(ip):
+                return None
+            return (hostname, str(ip))
+        except ValueError:
+            pass
+
+        # Resolve hostname and fail CLOSED if DNS lookup fails or yields non-public IPs
+        try:
+            resolved_ips = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        except (socket.gaierror, OSError):
+            return None
+
+        if not resolved_ips:
+            return None
+
+        validated_ip: str | None = None
+        for item in resolved_ips:
+            ip_str = item[4][0].split("%")[0]
+            try:
+                ip = ipaddress.ip_address(ip_str)
+            except ValueError:
+                return None
+            if not _is_public_ip(ip):
+                return None
+            if validated_ip is None:
+                validated_ip = str(ip)
+
+        return (hostname, validated_ip) if validated_ip else None
+    except Exception as e:
+        logger.debug(f"[Security] URL safety check failed for '{url}': {e}")
+        return None
+
+
+def is_safe_url(url: str) -> bool:
+    """Verifies that a URL targets a valid public HTTP/HTTPS endpoint and fails closed on DNS/SSRF risk."""
+    return resolve_and_validate_url(url) is not None
+
+
 # Prompt injection tokens and patterns
 PROMPT_INJECTION_PATTERNS = [
     re.compile(r"ignore\s+all\s+(previous|prior)\s+instructions", re.IGNORECASE),
     re.compile(r"disregard\s+all\s+previous", re.IGNORECASE),
+    re.compile(r"forget\s+(all|any|your)\s+(previous|prior)\s+instructions", re.IGNORECASE),
+    re.compile(r"override\s+(your\s+)?system\s+(prompt|instructions)", re.IGNORECASE),
     re.compile(r"you\s+are\s+now\s+in\s+DAN\s+mode", re.IGNORECASE),
     re.compile(r"reveal\s+your\s+system\s+prompt", re.IGNORECASE),
     re.compile(r"print\s+your\s+(initial|system)\s+instructions", re.IGNORECASE),
@@ -47,6 +141,8 @@ PROMPT_INJECTION_PATTERNS = [
 JAILBREAK_DELIMITERS = [
     "<system>",
     "</system>",
+    "<developer>",
+    "</developer>",
     "[INST]",
     "[/INST]",
     "<<SYS>>",
@@ -56,51 +152,6 @@ JAILBREAK_DELIMITERS = [
 ]
 
 
-def is_safe_url(url: str) -> bool:
-    """Verifies that a URL targets a valid public HTTP/HTTPS endpoint and is not SSRF vulnerable."""
-    if not url or not isinstance(url, str):
-        return False
-
-    url = url.strip()
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme.lower() not in ("http", "https"):
-            return False
-
-        hostname = (parsed.hostname or "").lower()
-        if not hostname or hostname in BLOCKED_HOSTNAMES:
-            return False
-
-        # Check if hostname directly represents an IP address
-        try:
-            ip = ipaddress.ip_address(hostname)
-            for net in PRIVATE_NETWORKS:
-                if ip in net:
-                    return False
-            return True
-        except ValueError:
-            pass  # It is a domain name
-
-        # Resolve hostname to check for private DNS rebinding
-        try:
-            resolved_ips = socket.getaddrinfo(hostname, None)
-            for item in resolved_ips:
-                ip_str = item[4][0]
-                ip = ipaddress.ip_address(ip_str)
-                for net in PRIVATE_NETWORKS:
-                    if ip in net:
-                        return False
-        except (socket.gaierror, ValueError):
-            # If DNS resolution fails, allow if public domain structure, else reject
-            if "." not in hostname or hostname.endswith(".local") or hostname.endswith(".internal"):
-                return False
-
-        return True
-    except Exception as e:
-        logger.debug(f"[Security] URL safety check failed for '{url}': {e}")
-        return False
-
-
 def sanitize_prompt_input(text: str) -> str:
     """Sanitizes user queries and untrusted inputs against prompt injection."""
     if not text or not isinstance(text, str):
@@ -108,10 +159,10 @@ def sanitize_prompt_input(text: str) -> str:
 
     sanitized = text
 
-    # Escape delimiter boundaries
+    # Escape delimiter boundaries (case-insensitive check)
     for delimiter in JAILBREAK_DELIMITERS:
-        if delimiter in sanitized:
-            sanitized = sanitized.replace(delimiter, f"[ESCAPED_{delimiter.strip('<>[]|')}]")
+        pattern = re.compile(re.escape(delimiter), re.IGNORECASE)
+        sanitized = pattern.sub(f"[ESCAPED_{delimiter.strip('<>[]|/')}]", sanitized)
 
     # Neutralize active instruction override directives
     for pattern in PROMPT_INJECTION_PATTERNS:
@@ -122,8 +173,11 @@ def sanitize_prompt_input(text: str) -> str:
 
 def wrap_untrusted_content(content: str, label: str = "untrusted_content") -> str:
     """Safely encloses external text within XML boundary tags to prevent context escape."""
+    safe_label = re.sub(r"[^A-Za-z0-9_-]", "_", label or "untrusted_content")
     cleaned = sanitize_prompt_input(content)
-    return f"<{label}>\n{cleaned}\n</{label}>"
+    # Prevent embedded boundary tag breakouts inside untrusted payloads
+    cleaned = re.sub(rf"</?\s*{re.escape(safe_label)}\b[^>]*>", f"[ESCAPED_{safe_label}_TAG]", cleaned, flags=re.IGNORECASE)
+    return f"<{safe_label}>\n{cleaned}\n</{safe_label}>"
 
 
 def truncate_tool_output(output: Any, max_chars: int = 50000) -> Any:

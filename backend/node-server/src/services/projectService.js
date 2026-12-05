@@ -2,8 +2,34 @@ import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
 import { getPaginationParams, formatPaginatedResponse } from "../utils/pagination.js";
 import { WorkspaceService } from "./workspaceService.js";
+import { assertWriteWorkspacePermission } from "../utils/rbac.js";
+
+export const UNASSIGNED_PROJECT_TITLE = "__unassigned_research__";
 
 export class ProjectService {
+  /**
+   * Finds or provisions the hidden workspace bucket for runs removed from projects
+   */
+  static async getOrCreateUnassignedProject(workspaceId, userId) {
+    const existing = await prisma.researchProject.findFirst({
+      where: {
+        workspaceId,
+        title: UNASSIGNED_PROJECT_TITLE,
+      },
+    });
+    if (existing) return existing;
+
+    return prisma.researchProject.create({
+      data: {
+        title: UNASSIGNED_PROJECT_TITLE,
+        description: "Workspace archive bucket for unassigned research runs",
+        status: "ARCHIVED",
+        settings: { isSystemBucket: true },
+        workspaceId,
+        createdById: userId,
+      },
+    });
+  }
   /**
    * Helper to ensure user has access to a project's parent workspace
    */
@@ -100,6 +126,7 @@ export class ProjectService {
 
     const where = {
       workspaceId: targetWorkspaceId,
+      title: { not: UNASSIGNED_PROJECT_TITLE },
       ...(query.status ? { status: query.status } : {}),
       ...(query.search
         ? {
@@ -170,9 +197,11 @@ export class ProjectService {
       targetWorkspaceId = workspace.id;
     }
 
-    if (!workspace || (workspace.ownerId !== userId && (workspace.members?.length || 0) === 0)) {
-      throw new AppError("Access denied to create project in this workspace", 403, "WORKSPACE_FORBIDDEN");
-    }
+    assertWriteWorkspacePermission({
+      workspace,
+      userId,
+      resourceLabel: "project",
+    });
 
     const projectTitle = (data.title || data.name || "").trim();
     const project = await prisma.researchProject.create({
@@ -196,6 +225,11 @@ export class ProjectService {
         },
       },
     });
+
+    if (Array.isArray(data.runIds) && data.runIds.length > 0) {
+      await this.attachRunsToProject(project.id, userId, data.runIds);
+      return this.getProjectById(project.id, userId);
+    }
 
     return this.formatProjectWithCounts(project);
   }
@@ -369,6 +403,102 @@ const formattedDocs = documents.map((doc) => ({
 }));
 
 return formatPaginatedResponse(formattedDocs, total, page, limit);
+  }
+
+  /**
+   * Attaches existing workspace research runs to a project (moving them from prior project if any)
+   */
+  static async attachRunsToProject(projectId, userId, runIds = []) {
+    const { project } = await this.validateProjectAccess(projectId, userId, [
+      "OWNER",
+      "ADMIN",
+      "MEMBER",
+    ]);
+
+    const uniqueRunIds = [...new Set((runIds || []).filter((id) => typeof id === "string" && id.trim()))];
+    if (uniqueRunIds.length === 0) {
+      throw new AppError("Select at least one research run to add", 400, "NO_RUNS_SELECTED");
+    }
+
+    const runs = await prisma.researchRun.findMany({
+      where: {
+        id: { in: uniqueRunIds },
+        project: { workspaceId: project.workspaceId },
+      },
+      select: { id: true, projectId: true },
+    });
+
+    if (runs.length === 0) {
+      throw new AppError(
+        "No matching research runs found in this workspace",
+        404,
+        "RUNS_NOT_FOUND"
+      );
+    }
+
+    const validIds = runs.map((r) => r.id);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.researchRun.updateMany({
+        where: { id: { in: validIds } },
+        data: { projectId },
+      });
+
+      await tx.documentAsset.updateMany({
+        where: { runId: { in: validIds } },
+        data: { projectId },
+      });
+    });
+
+    return {
+      success: true,
+      projectId,
+      attachedCount: validIds.length,
+      runIds: validIds,
+    };
+  }
+
+  /**
+   * Removes a research run from a project without deleting the run from workspace history
+   */
+  static async removeRunFromProject(projectId, runId, userId) {
+    const { project } = await this.validateProjectAccess(projectId, userId, [
+      "OWNER",
+      "ADMIN",
+      "MEMBER",
+    ]);
+
+    const run = await prisma.researchRun.findFirst({
+      where: { id: runId, projectId },
+      select: { id: true, projectId: true },
+    });
+
+    if (!run) {
+      throw new AppError("Research run not found in this project", 404, "RUN_NOT_IN_PROJECT");
+    }
+
+    const unassignedProject = await this.getOrCreateUnassignedProject(
+      project.workspaceId,
+      userId
+    );
+
+    await prisma.$transaction(async (tx) => {
+      await tx.researchRun.update({
+        where: { id: runId },
+        data: { projectId: unassignedProject.id },
+      });
+
+      await tx.documentAsset.updateMany({
+        where: { runId, projectId },
+        data: { projectId: unassignedProject.id },
+      });
+    });
+
+    return {
+      success: true,
+      runId,
+      removedFromProjectId: projectId,
+    };
   }
 }
 

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { projectService } from "../../../services/projectService";
+import { researchService } from "../../../services/researchService";
 import { useWorkspace } from "../../../context/WorkspaceContext";
 import { formatResearchTimestamp } from "../../../lib/utils/dateFormat";
 import ConfirmModal from "../../../components/ui/ConfirmModal";
@@ -18,6 +19,11 @@ export default function ProjectsPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+
+  const [availableRuns, setAvailableRuns] = useState([]);
+  const [loadingRuns, setLoadingRuns] = useState(false);
+  const [selectedRunIds, setSelectedRunIds] = useState([]);
+  const [runSearch, setRunSearch] = useState("");
 
   const loadProjects = useCallback(async () => {
     setLoading(true);
@@ -35,6 +41,29 @@ export default function ProjectsPage() {
     loadProjects();
   }, [loadProjects]);
 
+  const openCreateModal = async () => {
+    setErrorMsg("");
+    setSelectedRunIds([]);
+    setRunSearch("");
+    setShowCreateModal(true);
+    setLoadingRuns(true);
+    try {
+      const res = await researchService.listRuns({ limit: 50 });
+      const list = res?.data || res?.items || [];
+      setAvailableRuns(Array.isArray(list) ? list : []);
+    } catch {
+      setAvailableRuns([]);
+    } finally {
+      setLoadingRuns(false);
+    }
+  };
+
+  const toggleRunSelection = (runId) => {
+    setSelectedRunIds((prev) =>
+      prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId]
+    );
+  };
+
   const handleCreateProject = async (e) => {
     e.preventDefault();
     const title = newProjectName.trim();
@@ -47,16 +76,19 @@ export default function ProjectsPage() {
         title,
         description: newProjectDesc.trim() || undefined,
         workspaceId: currentWorkspace?.id,
+        ...(selectedRunIds.length > 0 ? { runIds: selectedRunIds } : {}),
       });
 
-      if (created) {
-        setProjects((prev) => [created, ...prev]);
-      } else {
+      if (selectedRunIds.length > 0 || !created) {
         await loadProjects();
+      } else {
+        setProjects((prev) => [created, ...prev]);
       }
       setShowCreateModal(false);
       setNewProjectName("");
       setNewProjectDesc("");
+      setSelectedRunIds([]);
+      setRunSearch("");
     } catch (err) {
       setErrorMsg(err?.message || "Failed to create project.");
     } finally {
@@ -94,10 +126,7 @@ export default function ProjectsPage() {
 
         <button
           type="button"
-          onClick={() => {
-            setErrorMsg("");
-            setShowCreateModal(true);
-          }}
+          onClick={openCreateModal}
           className="px-4 py-2.5 bg-[#121316] hover:bg-neutral-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all self-start sm:self-auto"
         >
           <span className="material-symbols-outlined text-[16px]">add</span>
@@ -134,7 +163,7 @@ export default function ProjectsPage() {
           </p>
           <button
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            onClick={openCreateModal}
             className="mt-2 px-4 py-2 bg-[#121316] text-white rounded-xl text-xs font-semibold hover:bg-neutral-800 transition-colors"
           >
             + New Project
@@ -237,6 +266,74 @@ export default function ProjectsPage() {
                   placeholder="Briefly state hypotheses, domains, and target endpoints..."
                   className="p-3.5 bg-neutral-50 focus:bg-white text-xs text-neutral-900 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#006972]"
                 />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-neutral-700">
+                    Add Existing Research (Optional)
+                  </label>
+                  {selectedRunIds.length > 0 && (
+                    <span className="text-[11px] font-mono-meta text-[#006972] font-semibold">
+                      {selectedRunIds.length} selected
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={runSearch}
+                  onChange={(e) => setRunSearch(e.target.value)}
+                  placeholder="Filter existing research runs..."
+                  className="px-3 py-2 bg-neutral-50 focus:bg-white text-xs text-neutral-900 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#006972]"
+                />
+                <div className="max-h-44 overflow-y-auto rounded-xl border border-neutral-200 divide-y divide-neutral-100 bg-neutral-50/40">
+                  {loadingRuns ? (
+                    <div className="p-4 text-xs text-neutral-400 text-center">
+                      Loading workspace research runs...
+                    </div>
+                  ) : availableRuns.length === 0 ? (
+                    <div className="p-4 text-xs text-neutral-400 text-center">
+                      No existing research runs found in workspace.
+                    </div>
+                  ) : (
+                    availableRuns
+                      .filter((r) => {
+                        const q = runSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (r.title || r.question || "").toLowerCase().includes(q);
+                      })
+                      .map((r) => {
+                        const checked = selectedRunIds.includes(r.id);
+                        return (
+                          <label
+                            key={r.id}
+                            className="p-3 flex items-start gap-3 cursor-pointer hover:bg-white transition-colors"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleRunSelection(r.id)}
+                              className="mt-0.5 accent-[#006972]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-medium text-neutral-900 line-clamp-1">
+                                {r.title || r.question}
+                              </div>
+                              <div className="text-[11px] text-neutral-400 font-mono-meta flex items-center gap-2 mt-0.5">
+                                <span>{r.status}</span>
+                                <span>·</span>
+                                <span className="truncate">
+                                  {r.project?.isUnassigned
+                                    ? "Unassigned"
+                                    : r.project?.title || "Workspace"}
+                                </span>
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-neutral-100">

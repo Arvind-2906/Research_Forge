@@ -15,6 +15,7 @@ export const knowledgeGraphService = {
   async getSnapshot(params = {}) {
     const searchParams = new URLSearchParams();
     if (params.workspaceId) searchParams.set("workspaceId", params.workspaceId);
+    if (params.projectId) searchParams.set("projectId", params.projectId);
     if (params.runId) searchParams.set("runId", params.runId);
     if (params.type && params.type !== "all") searchParams.set("type", params.type);
     if (params.search) searchParams.set("search", params.search);
@@ -34,10 +35,11 @@ export const knowledgeGraphService = {
     return res.data;
   },
 
-  async search(query, workspaceId, limit = 25, runId = undefined) {
+  async search(query, workspaceId, limit = 25, runId = undefined, projectId = undefined) {
     const res = await api.post("/knowledge-graph/search", {
       query,
       workspaceId,
+      ...(projectId ? { projectId } : {}),
       ...(runId ? { runId } : {}),
       limit,
     });
@@ -49,8 +51,11 @@ export const knowledgeGraphService = {
     return res.data;
   },
 
-  async syncCompleted(workspaceId) {
-    const res = await api.post("/knowledge-graph/sync-completed", { workspaceId });
+  async syncCompleted(workspaceId, projectId = undefined) {
+    const res = await api.post("/knowledge-graph/sync-completed", {
+      workspaceId,
+      ...(projectId ? { projectId } : {}),
+    });
     return res.data;
   },
 

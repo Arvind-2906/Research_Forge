@@ -9,6 +9,7 @@ import asyncio
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 import time
 from fastapi import FastAPI, Request, status, Depends, HTTPException
@@ -60,16 +61,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration
+# CORS configuration - restrict to trusted internal Node backend origin only
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        settings.NODE_BACKEND_URL,
-    ],
+    allow_origins=[settings.NODE_BACKEND_URL],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Internal-Service-Key", "Last-Event-ID"],
 )
 
 
@@ -102,6 +100,67 @@ class ASGILoggingMiddleware:
 
 
 app.add_middleware(ASGILoggingMiddleware)
+
+
+# Pure ASGI Resource-Consumption Guard for Expensive AI Endpoints (MED-05)
+class ASGIExpensiveEndpointRateLimiter:
+    """Bounds high-cost AI execution, RAG ingestion, and MCP invocation rates."""
+
+    EXPENSIVE_PREFIXES = ("/api/v1/research/execute", "/api/v1/rag/ingest", "/api/v1/mcp/invoke")
+
+    def __init__(self, app, max_requests: int = 120, window_seconds: int = 60):
+        self.app = app
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits = defaultdict(deque)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        path = scope.get("path", "")
+        if not any(path.startswith(p) for p in self.EXPENSIVE_PREFIXES):
+            return await self.app(scope, receive, send)
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in (scope.get("headers") or [])
+        }
+        if settings.ENVIRONMENT == "test" and "x-test-rate-limit" not in headers:
+            return await self.app(scope, receive, send)
+
+        limit_override = headers.get("x-test-rate-limit-max")
+        limit = int(limit_override) if (limit_override and limit_override.isdigit()) else self.max_requests
+        tenant_id = (headers.get("x-workspace-id") or headers.get("x-user-id") or "").strip()
+        if tenant_id:
+            bucket_key = f"{path}:tenant:{tenant_id}"
+        else:
+            client_host = (scope.get("client") or ("internal", 0))[0]
+            bucket_key = f"{path}:host:{client_host}"
+        now = time.monotonic()
+        bucket = self._hits[bucket_key]
+        while bucket and now - bucket[0] >= self.window_seconds:
+            bucket.popleft()
+
+        if len(bucket) >= limit:
+            resp = JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    "success": False,
+                    "error": {
+                        "code": "TOO_MANY_REQUESTS",
+                        "message": "AI Engine rate limit exceeded for high-cost endpoint.",
+                    },
+                },
+                headers={"Retry-After": str(self.window_seconds)},
+            )
+            return await resp(scope, receive, send)
+
+        bucket.append(now)
+        return await self.app(scope, receive, send)
+
+
+app.add_middleware(ASGIExpensiveEndpointRateLimiter)
 
 
 # Centralized HTTP Exception Handler

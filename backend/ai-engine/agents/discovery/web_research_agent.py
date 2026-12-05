@@ -36,6 +36,7 @@ class WebResearchAgent:
         run_id: str,
         queries: List[str],
         workspace_id: Optional[str] = None,
+        user_id: Optional[str] = None,
         max_results_per_query: int = 5,
     ) -> WebResearchOutput:
         """Executes search queries, deduplicates results, and persists sources."""
@@ -59,6 +60,7 @@ class WebResearchAgent:
                 tool_name="tavily_search",
                 arguments={"query": query_str, "max_results": max_results_per_query},
                 run_id=run_id,
+                user_id=user_id,
                 workspace_id=workspace_id,
             )
 
@@ -73,6 +75,7 @@ class WebResearchAgent:
                     tool_name="exa_search",
                     arguments={"query": query_str, "num_results": max_results_per_query},
                     run_id=run_id,
+                    user_id=user_id,
                     workspace_id=workspace_id,
                 )
                 if exa_resp.status in ("SUCCESS", "COMPLETED") and isinstance(exa_resp.result, dict):

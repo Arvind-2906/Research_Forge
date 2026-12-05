@@ -13,6 +13,8 @@ router.patch("/:projectId", ProjectController.update);
 router.delete("/:projectId", ProjectController.delete);
 
 router.get("/:projectId/runs", ProjectController.getRuns);
+router.post("/:projectId/runs/attach", ProjectController.attachRuns);
+router.delete("/:projectId/runs/:runId", ProjectController.removeRun);
 router.get("/:projectId/reports", ProjectController.getReports);
 router.get("/:projectId/documents", ProjectController.getDocuments);
 

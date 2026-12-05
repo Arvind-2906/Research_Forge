@@ -56,6 +56,7 @@ async def invoke_mcp_tool(request: MCPCallRequest):
         run_id=request.run_id,
         user_id=request.user_id,
         workspace_id=request.workspace_id,
+        workspace_role=request.workspace_role,
     )
     return response
 

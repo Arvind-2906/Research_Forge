@@ -9,12 +9,14 @@ import {
   REFRESH_TOKEN_TTL_SECONDS,
   MAX_SESSION_LIFETIME_SECONDS,
   computeSessionWindow,
-  issueTokenPair,
+  issueTokenPairAsync,
   verifyJwtToken,
   parseCookies,
   setAuthTokenCookies,
   clearAuthTokenCookies,
 } from "./tokens.js";
+import { refreshJtiStore } from "./refreshJtiStore.js";
+import { logger } from "../utils/logger.js";
 
 const router = Router();
 router.use(express.json());
@@ -68,14 +70,26 @@ async function resolveValidSession(req, res, { allowRefreshToken = true } = {}) 
     // Continue to refresh token fallback
   }
 
-  // 2. Fallback to rf_refresh_token (cookie or body)
+  // 2. Fallback to HttpOnly rf_refresh_token cookie only (never accept body refreshToken)
   if (allowRefreshToken) {
-    const rawRefresh = cookies[REFRESH_COOKIE_NAME] || req.body?.refreshToken;
+    const rawRefresh = cookies[REFRESH_COOKIE_NAME];
     if (rawRefresh) {
       const verified = verifyJwtToken(rawRefresh, "refresh");
       if (!verified.valid) {
         clearAuthTokenCookies(res);
         return { expired: true, reason: verified.reason || "REFRESH_TOKEN_EXPIRED" };
+      }
+
+      const jtiCheck = await refreshJtiStore.isValidForSessionAsync(
+        verified.payload.sid,
+        verified.payload.jti
+      );
+      if (!jtiCheck.valid) {
+        logger.warn(`[Auth] Rejected refresh token on session lookup (${jtiCheck.reason}) for sid=${verified.payload.sid}`);
+        await prisma.session.delete({ where: { id: verified.payload.sid } }).catch(() => {});
+        await refreshJtiStore.clearSessionAsync(verified.payload.sid);
+        clearAuthTokenCookies(res);
+        return { expired: true, reason: jtiCheck.reason };
       }
 
       const dbSession = await prisma.session.findUnique({
@@ -122,7 +136,7 @@ router.post("/exchange", async (req, res, next) => {
       });
     }
 
-    const tokenPair = issueTokenPair({
+    const tokenPair = await issueTokenPairAsync({
       user: result.user,
       sessionId: result.dbSession.id,
       sessionCreatedAt: result.dbSession.createdAt,
@@ -151,7 +165,6 @@ router.post("/exchange", async (req, res, next) => {
         expiresAt: result.dbSession.expiresAt,
         maxExpiresAt: tokenPair.sessionMaxExpiresAt,
       },
-      accessToken: tokenPair.accessToken,
       accessTokenExpiresAt: tokenPair.accessTokenExpiresAt,
       refreshTokenExpiresAt: tokenPair.refreshTokenExpiresAt,
     });
@@ -195,36 +208,24 @@ router.get("/session", async (req, res, next) => {
       }
     }
 
-    // Otherwise resolve via Better Auth session or refresh token and issue fresh cookies
+    // Read-only session lookup: never rotate or consume refresh JTIs in a GET handler
     const result = await resolveValidSession(req, res, { allowRefreshToken: true });
     if (!result.dbSession) {
       return res.status(200).json(null);
     }
 
-    const tokenPair = issueTokenPair({
-      user: result.user,
-      sessionId: result.dbSession.id,
-      sessionCreatedAt: result.dbSession.createdAt,
-    });
-
-    if (!tokenPair) {
-      await prisma.session.delete({ where: { id: result.dbSession.id } }).catch(() => {});
-      clearAuthTokenCookies(res);
-      return res.status(200).json(null);
-    }
-
-    setAuthTokenCookies(res, tokenPair);
-
+    const hasRefreshCookie = Boolean(cookies[REFRESH_COOKIE_NAME]);
     return res.status(200).json({
       user: sanitizeUser(result.user),
       session: {
         id: result.dbSession.id,
         createdAt: result.dbSession.createdAt,
         expiresAt: result.dbSession.expiresAt,
-        maxExpiresAt: tokenPair.sessionMaxExpiresAt,
+        maxExpiresAt: new Date(result.windowInfo.absMaxMs).toISOString(),
       },
-      accessTokenExpiresAt: tokenPair.accessTokenExpiresAt,
-      refreshTokenExpiresAt: tokenPair.refreshTokenExpiresAt,
+      hasRefreshCookie,
+      needsTokenExchange: !hasRefreshCookie,
+      needsTokenRefresh: hasRefreshCookie,
     });
   } catch (error) {
     next(error);
@@ -239,7 +240,7 @@ router.get("/session", async (req, res, next) => {
 router.post("/refresh", async (req, res, next) => {
   try {
     const cookies = parseCookies(req.headers.cookie);
-    const rawRefresh = cookies[REFRESH_COOKIE_NAME] || req.body?.refreshToken;
+    const rawRefresh = cookies[REFRESH_COOKIE_NAME];
 
     let dbSession = null;
 
@@ -256,9 +257,38 @@ router.post("/refresh", async (req, res, next) => {
         });
       }
 
+      const jtiResult = await refreshJtiStore.consumeAsync(
+        verified.payload.sid,
+        verified.payload.jti
+      );
+      if (!jtiResult.valid) {
+        logger.warn(
+          `[Auth] Refresh token replay or invalid JTI detected (${jtiResult.reason}) for sid=${verified.payload.sid}; revoking session.`
+        );
+        await prisma.session.delete({ where: { id: verified.payload.sid } }).catch(() => {});
+        await refreshJtiStore.clearSessionAsync(verified.payload.sid);
+        clearAuthTokenCookies(res);
+        return res.status(401).json({
+          success: false,
+          error: {
+            code: jtiResult.reason,
+            message: "Refresh token has already been used or revoked. Please sign in again.",
+          },
+        });
+      }
+
       dbSession = await prisma.session.findUnique({
         where: { id: verified.payload.sid },
         include: { user: true },
+      });
+    } else if (req.body?.refreshToken) {
+      clearAuthTokenCookies(res);
+      return res.status(401).json({
+        success: false,
+        error: {
+          code: "REFRESH_COOKIE_REQUIRED",
+          message: "Refresh token must be supplied via HttpOnly cookie.",
+        },
       });
     } else {
       // Allow initial refresh from an unexpired Better Auth session (e.g. legacy session before token mint)
@@ -305,7 +335,7 @@ router.post("/refresh", async (req, res, next) => {
       data: { expiresAt: nextIdleExpiresAt },
     });
 
-    const tokenPair = issueTokenPair({
+    const tokenPair = await issueTokenPairAsync({
       user: dbSession.user,
       sessionId: dbSession.id,
       sessionCreatedAt: dbSession.createdAt,
@@ -322,7 +352,6 @@ router.post("/refresh", async (req, res, next) => {
         expiresAt: updatedSession.expiresAt,
         maxExpiresAt: tokenPair.sessionMaxExpiresAt,
       },
-      accessToken: tokenPair.accessToken,
       accessTokenExpiresAt: tokenPair.accessTokenExpiresAt,
       refreshTokenExpiresAt: tokenPair.refreshTokenExpiresAt,
       maxSessionLifetimeHours: MAX_SESSION_LIFETIME_SECONDS / 3600,
@@ -346,6 +375,7 @@ router.post("/logout", async (req, res, next) => {
     if (tokenToInspect) {
       const verified = verifyJwtToken(tokenToInspect);
       if (verified?.payload?.sid) {
+        await refreshJtiStore.clearSessionAsync(verified.payload.sid);
         await prisma.session.delete({ where: { id: verified.payload.sid } }).catch(() => {});
       }
     }

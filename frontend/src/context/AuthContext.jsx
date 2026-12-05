@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { authService } from "../services/authService";
+import { isDemoAuthEnabled, resolveLocalDemoSession } from "../lib/demoAuthGuard";
 
 const AuthContext = createContext(null);
 
@@ -62,18 +63,22 @@ export function AuthProvider({ children }) {
           }
         }
 
-        // Handle explicit Demo Access session with strict 2h TTL
-        if (localMeta?.isDemo && localUser?.id === "usr_lead_01") {
-          const maxMs = new Date(localMeta.maxExpiresAt || 0).getTime();
-          if (Date.now() < maxMs) {
-            setUser(localUser);
-            setSession(localMeta);
+        // Only honor Demo Access sessions in non-production development builds
+        if (localMeta?.isDemo || localUser?.id === "usr_lead_01") {
+          const demoState = resolveLocalDemoSession(localUser, localMeta);
+          if (demoState) {
+            setUser(demoState.user);
+            setSession(demoState.session);
             return;
           }
           clearSessionStorage();
-          setUser(null);
-          setSession(null);
-          return;
+          if (!isDemoAuthEnabled()) {
+            // Fall through to backend session check in production
+          } else {
+            setUser(null);
+            setSession(null);
+            return;
+          }
         }
 
         // Validate real session & exchange/refresh tokens with backend
@@ -87,12 +92,25 @@ export function AuthProvider({ children }) {
             return;
           }
 
-          setUser(res.user);
-          setSession(res.session);
-          saveSessionStorage(res.user, {
-            expiresAt: res.session.expiresAt,
-            maxExpiresAt: res.session.maxExpiresAt,
-            accessTokenExpiresAt: res.accessTokenExpiresAt,
+          let activeRes = res;
+          if (res.needsTokenExchange) {
+            const exchanged = await authService.exchangeTokens();
+            if (exchanged?.user && exchanged?.session) {
+              activeRes = exchanged;
+            }
+          } else if (res.needsTokenRefresh) {
+            const refreshed = await authService.refreshTokens();
+            if (refreshed?.user && refreshed?.session) {
+              activeRes = refreshed;
+            }
+          }
+
+          setUser(activeRes.user);
+          setSession(activeRes.session);
+          saveSessionStorage(activeRes.user, {
+            expiresAt: activeRes.session.expiresAt,
+            maxExpiresAt: activeRes.session.maxExpiresAt,
+            accessTokenExpiresAt: activeRes.accessTokenExpiresAt,
           });
         } else {
           // Backend session invalid/expired -> clear stale localStorage user
@@ -124,7 +142,7 @@ export function AuthProvider({ children }) {
         return;
       }
 
-      if (session.isDemo) return;
+      if (session.isDemo && isDemoAuthEnabled()) return;
 
       const refreshed = await authService.refreshTokens();
       if (refreshed?.session) {
@@ -174,6 +192,9 @@ export function AuthProvider({ children }) {
   };
 
   const loginDemo = () => {
+    if (!isDemoAuthEnabled()) {
+      throw new Error("Demo authentication is disabled in production builds.");
+    }
     const demoUser = {
       id: "usr_lead_01",
       name: "Dr. David Ross",

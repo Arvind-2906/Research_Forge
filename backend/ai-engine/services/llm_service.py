@@ -27,6 +27,14 @@ class LLMServiceError(Exception):
     pass
 
 
+def build_agent_messages(system_prompt: str, user_content: str) -> List[BaseMessage]:
+    """Builds a strict two-role message pair separating immutable system instructions from untrusted user/data input."""
+    return [
+        SystemMessage(content=system_prompt.strip()),
+        HumanMessage(content=user_content.strip()),
+    ]
+
+
 class LLMService:
     """Centralized LLM service utilizing Groq with token tracking and structured output."""
 
@@ -123,8 +131,9 @@ class LLMService:
             for m in messages:
                 if isinstance(m, BaseMessage):
                     if isinstance(m, HumanMessage) and isinstance(m.content, str):
-                        m.content = sanitize_prompt_input(m.content)
-                    formatted.append(m)
+                        formatted.append(HumanMessage(content=sanitize_prompt_input(m.content)))
+                    else:
+                        formatted.append(m)
                 elif isinstance(m, dict):
                     role = m.get("role", "user").lower()
                     content = m.get("content", "")
@@ -210,11 +219,17 @@ class LLMService:
         model_name = self.resolve_model_name(role)
         client = self.get_client(role=model_name, temperature=temperature, max_retries=max_retries, timeout=timeout)
 
-        # Inject system instruction requesting JSON conforming to the schema
-        system_instruction = SystemMessage(
-            content=f"You are a structured research assistant. Output valid JSON adhering to the {schema.__name__} schema."
-        )
-        formatted_msgs = [system_instruction] + self._format_messages(messages)
+        # Merge schema JSON instruction into any existing leading SystemMessage for strict boundary preservation
+        base_messages = self._format_messages(messages)
+        schema_rule = f"Output valid JSON adhering strictly to the {schema.__name__} schema."
+        if base_messages and isinstance(base_messages[0], SystemMessage):
+            combined_system = SystemMessage(content=f"{base_messages[0].content}\n\n{schema_rule}")
+            formatted_msgs = [combined_system] + base_messages[1:]
+        else:
+            system_instruction = SystemMessage(
+                content=f"You are a structured research assistant. {schema_rule}"
+            )
+            formatted_msgs = [system_instruction] + base_messages
 
         start_time = time.perf_counter()
         try:

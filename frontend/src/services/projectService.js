@@ -35,5 +35,15 @@ export const projectService = {
     const res = await api.get(`/projects/${projectId}/documents?limit=${limit}`);
     return res.items || res.data || [];
   },
+
+  async attachRuns(projectId, runIds) {
+    const res = await api.post(`/projects/${projectId}/runs/attach`, { runIds });
+    return res.data;
+  },
+
+  async removeRun(projectId, runId) {
+    const res = await api.delete(`/projects/${projectId}/runs/${runId}`);
+    return res.data;
+  },
 };
 

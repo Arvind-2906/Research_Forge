@@ -5,7 +5,7 @@ and ResearchMemory with multi-tenant workspace/project isolation and source attr
 """
 
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from embeddings.embedding_service import embedding_service
 from database.repositories import source_repository
@@ -35,22 +35,38 @@ class SearchRequest(BaseModel):
     min_similarity: float = 0.2
     hybrid: bool = False
 
+    @model_validator(mode="after")
+    def validate_tenant_scope(self) -> "SearchRequest":
+        ws = (self.workspace_id or "").strip()
+        rid = (self.run_id or "").strip()
+        if not ws and not rid:
+            raise ValueError("Vector search requires a non-empty workspace_id or run_id.")
+        self.workspace_id = ws or None
+        self.run_id = rid or None
+        return self
+
 
 class VectorSearchService:
     """Manages vector and hybrid information retrieval across workspace documents and research sources."""
 
     async def search(self, req: SearchRequest) -> List[RetrievalResult]:
         """Generates query embedding and performs isolated pgvector similarity search."""
-        logger.info(f"[VectorSearch] Searching for: '{req.query[:60]}' (workspace: {req.workspace_id})")
+        ws = (req.workspace_id or "").strip() or None
+        rid = (req.run_id or "").strip() or None
+        if not ws and not rid:
+            raise ValueError("Vector search requires a non-empty workspace_id or run_id.")
+
+        logger.info(f"[VectorSearch] Searching for: '{req.query[:60]}' (workspace: {ws}, run: {rid})")
 
         # 1. Generate 384-dimensional query embedding
         query_vector = await embedding_service.embed_query(req.query)
 
-        # 2. Query Neon PostgreSQL via source_repository
+        # 2. Query Neon PostgreSQL via source_repository (with strict tenant filtering)
         raw_chunks = await source_repository.search_similar_chunks(
             query_embedding=query_vector,
-            run_id=req.run_id,
-            workspace_id=req.workspace_id,
+            run_id=rid,
+            workspace_id=ws,
+            project_id=(req.project_id or "").strip() or None,
             top_k=req.top_k,
             min_similarity=req.min_similarity,
         )

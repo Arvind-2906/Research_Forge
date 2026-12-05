@@ -4,6 +4,8 @@ import { getPaginationParams, formatPaginatedResponse } from "../utils/paginatio
 import { AIEngineClient } from "./aiEngineClient.js";
 import { logger } from "../utils/logger.js";
 import { WorkspaceService } from "./workspaceService.js";
+import { UNASSIGNED_PROJECT_TITLE } from "./projectService.js";
+import { assertDestructiveWorkspacePermission, assertWriteWorkspacePermission } from "../utils/rbac.js";
 
 export class KnowledgeGraphService {
   /**
@@ -16,9 +18,10 @@ export class KnowledgeGraphService {
         where: { id: workspaceId },
         include: { members: { where: { userId } } },
       });
-    }
-
-    if (!ws) {
+      if (!ws) {
+        throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+      }
+    } else {
       ws = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
     }
 
@@ -36,11 +39,12 @@ export class KnowledgeGraphService {
    * Creates a knowledge node with semantic embedding
    */
   static async createNode(userId, data) {
-    await this.validateWorkspaceAccess(data.workspaceId, userId);
+    const workspace = await this.validateWorkspaceAccess(data.workspaceId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "knowledge node" });
 
     try {
       const response = await AIEngineClient.post("/api/v1/kg/nodes", {
-        workspace_id: data.workspaceId,
+        workspace_id: workspace.id,
         name: data.name,
         type: data.type || "CONCEPT",
         description: data.description,
@@ -57,7 +61,7 @@ export class KnowledgeGraphService {
     // Direct fallback to Prisma
     return prisma.knowledgeNode.create({
       data: {
-        workspaceId: data.workspaceId,
+        workspaceId: workspace.id,
         name: data.name,
         type: data.type || "CONCEPT",
         description: data.description,
@@ -133,6 +137,8 @@ export class KnowledgeGraphService {
    */
   static async updateNode(userId, nodeId, data) {
     const node = await this.getNodeById(userId, nodeId);
+    const workspace = await this.validateWorkspaceAccess(node.workspaceId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "knowledge node" });
 
     return prisma.knowledgeNode.update({
       where: { id: nodeId },
@@ -146,10 +152,18 @@ export class KnowledgeGraphService {
   }
 
   /**
-   * Deletes a node
+   * Deletes a node (OWNER or ADMIN only, or creator if recorded in metadata; VIEWER denied)
    */
   static async deleteNode(userId, nodeId) {
-    await this.getNodeById(userId, nodeId);
+    const node = await this.getNodeById(userId, nodeId);
+    const workspace = await this.validateWorkspaceAccess(node.workspaceId, userId);
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      creatorId: node.metadata?.createdById || null,
+      allowCreator: true,
+      resourceLabel: "knowledge node",
+    });
 
     await prisma.knowledgeNode.delete({
       where: { id: nodeId },
@@ -181,7 +195,8 @@ export class KnowledgeGraphService {
       );
     }
 
-    await this.validateWorkspaceAccess(sourceNode.workspaceId, userId);
+    const workspace = await this.validateWorkspaceAccess(sourceNode.workspaceId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "knowledge edge" });
 
     return prisma.knowledgeEdge.upsert({
       where: {
@@ -212,7 +227,7 @@ export class KnowledgeGraphService {
   }
 
   /**
-   * Deletes an edge
+   * Deletes an edge (OWNER or ADMIN only, or creator if recorded in metadata; VIEWER denied)
    */
   static async deleteEdge(userId, edgeId) {
     const edge = await prisma.knowledgeEdge.findUnique({
@@ -224,7 +239,14 @@ export class KnowledgeGraphService {
       throw new AppError("Edge not found", 404, "EDGE_NOT_FOUND");
     }
 
-    await this.validateWorkspaceAccess(edge.sourceNode.workspaceId, userId);
+    const workspace = await this.validateWorkspaceAccess(edge.sourceNode.workspaceId, userId);
+    assertDestructiveWorkspacePermission({
+      workspace,
+      userId,
+      creatorId: edge.metadata?.createdById || null,
+      allowCreator: true,
+      resourceLabel: "knowledge edge",
+    });
 
     await prisma.knowledgeEdge.delete({
       where: { id: edgeId },
@@ -357,6 +379,140 @@ export class KnowledgeGraphService {
   }
 
   /**
+   * Resolves nodes belonging to a single real ResearchProject (its runs + attached documents)
+   */
+  static async getProjectScopedNodeSet(userId, projectId) {
+    const project = await prisma.researchProject.findUnique({
+      where: { id: projectId },
+      include: {
+        workspace: {
+          include: { members: { where: { userId } } },
+        },
+      },
+    });
+
+    if (!project || project.title === UNASSIGNED_PROJECT_TITLE) {
+      throw new AppError("Research project not found", 404, "PROJECT_NOT_FOUND");
+    }
+
+    const ws = project.workspace;
+    const isOwner = ws.ownerId === userId;
+    const isMember = ws.members?.length > 0;
+    if (!isOwner && !isMember) {
+      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+    }
+
+    const projectRuns = await prisma.researchRun.findMany({
+      where: { projectId: project.id },
+      select: { id: true, question: true, status: true },
+    });
+    const runIds = projectRuns.map((r) => r.id);
+    const runIdSet = new Set(runIds);
+    const topicTitleSet = new Set(
+      projectRuns
+        .map((r) => (r.question || "").slice(0, 120).toLowerCase())
+        .filter(Boolean)
+    );
+
+    const runSources =
+      runIds.length > 0
+        ? await prisma.researchRunSource.findMany({
+          where: { runId: { in: runIds } },
+          select: { sourceId: true },
+        })
+        : [];
+
+    const projectDocs = await prisma.documentAsset.findMany({
+      where: {
+        OR: [
+          { projectId: project.id },
+          ...(runIds.length > 0 ? [{ runId: { in: runIds } }] : []),
+        ],
+      },
+      select: { id: true, metadata: true },
+    });
+
+    const runClaims =
+      runIds.length > 0
+        ? await prisma.researchClaim.findMany({
+          where: { runId: { in: runIds } },
+          select: { id: true },
+        })
+        : [];
+
+    const allWsNodes = await prisma.knowledgeNode.findMany({
+      where: { workspaceId: ws.id },
+      orderBy: { createdAt: "desc" },
+      take: 500,
+      include: {
+        _count: {
+          select: { outgoingEdges: true, incomingEdges: true },
+        },
+      },
+    });
+
+    const sourceIdSet = new Set(runSources.map((s) => s.sourceId));
+    const docIdSet = new Set(projectDocs.map((d) => d.id));
+    for (const d of projectDocs) {
+      if (d.metadata && typeof d.metadata === "object" && d.metadata.sourceId) {
+        sourceIdSet.add(d.metadata.sourceId);
+      }
+    }
+    const claimIdSet = new Set(runClaims.map((c) => c.id));
+
+    const matchedNodeIds = new Set();
+    const populatedRunIds = new Set();
+
+    for (const node of allWsNodes) {
+      const meta = node.metadata && typeof node.metadata === "object" ? node.metadata : {};
+      const matchMetaProject = meta.projectId === project.id;
+      const metaRunMatchId =
+        meta.runId && runIdSet.has(meta.runId)
+          ? meta.runId
+          : Array.isArray(meta.runIds)
+            ? meta.runIds.find((rid) => runIdSet.has(rid))
+            : null;
+      const matchSource = meta.sourceId && sourceIdSet.has(meta.sourceId);
+      const matchDoc = meta.documentId && docIdSet.has(meta.documentId);
+      const matchClaim = meta.claimId && claimIdSet.has(meta.claimId);
+      const matchTopic =
+        node.type === "TOPIC" && topicTitleSet.has((node.name || "").toLowerCase());
+
+      if (
+        matchMetaProject ||
+        metaRunMatchId ||
+        matchSource ||
+        matchDoc ||
+        matchClaim ||
+        matchTopic
+      ) {
+        matchedNodeIds.add(node.id);
+        if (metaRunMatchId && (node.type === "TOPIC" || node.type === "CLAIM")) {
+          populatedRunIds.add(metaRunMatchId);
+        } else if (matchTopic) {
+          const matchingRun = projectRuns.find(
+            (r) => (r.question || "").slice(0, 120).toLowerCase() === (node.name || "").toLowerCase()
+          );
+          if (matchingRun) populatedRunIds.add(matchingRun.id);
+        }
+      }
+    }
+
+    const unpopulatedCompletedRunIds = projectRuns
+      .filter((r) => r.status === "COMPLETED" && !populatedRunIds.has(r.id))
+      .map((r) => r.id);
+
+    return {
+      project,
+      workspace: ws,
+      projectRuns,
+      allWsNodes,
+      matchedNodeIds,
+      unpopulatedCompletedRunIds,
+    };
+  }
+
+  /**
    * Executes hybrid vector and keyword search across graph nodes
    */
   static async searchGraph(userId, data) {
@@ -365,6 +521,10 @@ export class KnowledgeGraphService {
 
     if (data.runId) {
       const scoped = await this.getRunScopedNodeSet(userId, data.runId);
+      targetWorkspaceId = scoped.workspace.id;
+      allowedNodeIds = scoped.matchedNodeIds;
+    } else if (data.projectId) {
+      const scoped = await this.getProjectScopedNodeSet(userId, data.projectId);
       targetWorkspaceId = scoped.workspace.id;
       allowedNodeIds = scoped.matchedNodeIds;
     } else {
@@ -377,7 +537,7 @@ export class KnowledgeGraphService {
         workspace_id: targetWorkspaceId,
         query: data.query,
         node_type: data.nodeType,
-        limit: data.runId ? 60 : data.limit || 20,
+        limit: data.runId || data.projectId ? 60 : data.limit || 20,
         min_similarity: data.minSimilarity || 0.3,
       });
 
@@ -420,7 +580,8 @@ export class KnowledgeGraphService {
       throw new AppError("Research run not found", 404, "RUN_NOT_FOUND");
     }
 
-    await this.validateWorkspaceAccess(run.project.workspaceId, userId);
+    const workspace = await this.validateWorkspaceAccess(run.project.workspaceId, userId);
+    assertWriteWorkspacePermission({ workspace, userId, resourceLabel: "knowledge graph" });
 
     try {
       const response = await AIEngineClient.post(`/api/v1/kg/populate-from-run/${runId}`, {
@@ -656,6 +817,43 @@ export class KnowledgeGraphService {
       return { workspaceId: scoped.workspace.id, runId: query.runId, nodes, edges };
     }
 
+    if (query.projectId) {
+      let scoped = await this.getProjectScopedNodeSet(userId, query.projectId);
+      if (scoped.unpopulatedCompletedRunIds.length > 0) {
+        for (const rId of scoped.unpopulatedCompletedRunIds.slice(0, 6)) {
+          try {
+            await this.populateFromRun(userId, rId);
+          } catch (err) {
+            logger.warn(`[KnowledgeGraphService] Auto-populate for project run ${rId} skipped: ${err.message}`);
+          }
+        }
+        scoped = await this.getProjectScopedNodeSet(userId, query.projectId);
+      }
+
+      const typeFilter =
+        query.type && query.type !== "all" ? query.type.toUpperCase() : null;
+      const searchFilter = query.search ? query.search.trim().toLowerCase() : null;
+
+      const filtered = scoped.allWsNodes.filter((n) => {
+        if (!scoped.matchedNodeIds.has(n.id)) return false;
+        if (typeFilter && n.type !== typeFilter) return false;
+        if (searchFilter) {
+          const nameMatch = (n.name || "").toLowerCase().includes(searchFilter);
+          const descMatch = (n.description || "").toLowerCase().includes(searchFilter);
+          if (!nameMatch && !descMatch) return false;
+        }
+        return true;
+      });
+
+      const topics = filtered.filter((n) => n.type === "TOPIC");
+      const sources = filtered.filter((n) => n.type === "SOURCE");
+      const others = filtered.filter((n) => n.type !== "TOPIC" && n.type !== "SOURCE");
+      const nodes = [...topics, ...sources, ...others].slice(0, limit);
+
+      const edges = await this.fetchConnectingEdges(nodes.map((n) => n.id));
+      return { workspaceId: scoped.workspace.id, projectId: query.projectId, nodes, edges };
+    }
+
     const ws = await this.validateWorkspaceAccess(workspaceId, userId);
 
     const where = {
@@ -804,15 +1002,33 @@ export class KnowledgeGraphService {
   }
 
   /**
-   * Syncs all completed runs in a workspace into the Knowledge Graph
+   * Syncs completed runs in a workspace (or scoped to a project) into the Knowledge Graph
    */
-  static async syncCompletedRuns(userId, workspaceId) {
-    const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+  static async syncCompletedRuns(userId, workspaceId, projectId = null) {
+    let targetWorkspaceId = null;
+
+    if (projectId) {
+      const scoped = await this.getProjectScopedNodeSet(userId, projectId);
+      assertWriteWorkspacePermission({
+        workspace: scoped.workspace,
+        userId,
+        resourceLabel: "knowledge graph",
+      });
+      targetWorkspaceId = scoped.workspace.id;
+    } else {
+      const ws = await this.validateWorkspaceAccess(workspaceId, userId);
+      assertWriteWorkspacePermission({
+        workspace: ws,
+        userId,
+        resourceLabel: "knowledge graph",
+      });
+      targetWorkspaceId = ws.id;
+    }
 
     const completedRuns = await prisma.researchRun.findMany({
       where: {
         status: "COMPLETED",
-        project: { workspaceId: ws.id },
+        ...(projectId ? { projectId } : { project: { workspaceId: targetWorkspaceId } }),
       },
       include: { project: true },
       orderBy: { createdAt: "desc" },
@@ -834,27 +1050,29 @@ export class KnowledgeGraphService {
       }
     }
 
-    // Also link any standalone uploaded SOURCE nodes in this workspace to matching TOPIC/CLAIM nodes
-    try {
-      const standaloneSources = await prisma.knowledgeNode.findMany({
-        where: {
-          workspaceId: ws.id,
-          type: "SOURCE",
-        },
-        include: {
-          _count: { select: { outgoingEdges: true, incomingEdges: true } },
-        },
-        take: 30,
-      });
-      for (const sNode of standaloneSources) {
-        if ((sNode._count?.outgoingEdges || 0) === 0 && (sNode._count?.incomingEdges || 0) === 0) {
-          totalEdges += await this.linkSourceNodeToRelatedNodes(ws.id, sNode);
+          if (!projectId) {
+            // Also link any standalone uploaded SOURCE nodes in this workspace to matching TOPIC/CLAIM nodes
+            try {
+              const standaloneSources = await prisma.knowledgeNode.findMany({
+                where: {
+                  workspaceId: targetWorkspaceId,
+                  type: "SOURCE",
+                },
+                include: {
+                  _count: { select: { outgoingEdges: true, incomingEdges: true } },
+                },
+                take: 30,
+              });
+              for (const sNode of standaloneSources) {
+                if ((sNode._count?.outgoingEdges || 0) === 0 && (sNode._count?.incomingEdges || 0) === 0) {
+                  totalEdges += await this.linkSourceNodeToRelatedNodes(targetWorkspaceId, sNode);
+                }
+              }
+            } catch (linkErr) {
+              logger.warn(`[KnowledgeGraphService] Standalone source auto-link notice: ${linkErr.message}`);
+            }
+          }
+
+          return { syncedRuns, totalNodes, totalEdges };
         }
       }
-    } catch (linkErr) {
-      logger.warn(`[KnowledgeGraphService] Standalone source auto-link notice: ${linkErr.message}`);
-    }
-
-    return { syncedRuns, totalNodes, totalEdges };
-  }
-}

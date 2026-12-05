@@ -11,6 +11,7 @@ from config.settings import get_settings
 from mcp.clients.base_client import BaseMCPClient
 from schemas.mcp import MCPToolDefinition, MCPToolResult
 from utils.logger import logger
+from utils.security import is_safe_url
 
 
 class ExaMCPClient(BaseMCPClient):
@@ -85,6 +86,12 @@ class ExaMCPClient(BaseMCPClient):
                     target_url = arguments.get("url", "").strip()
                     if not target_url:
                         return MCPToolResult(success=False, error="Missing required parameter: url")
+                    if not is_safe_url(target_url):
+                        return MCPToolResult(
+                            success=False,
+                            error="Invalid target URL: Only public HTTP/HTTPS URLs are allowed.",
+                            duration_ms=0.0,
+                        )
                     payload = {
                         "url": target_url,
                         "numResults": min(int(arguments.get("num_results", 5)), 10),

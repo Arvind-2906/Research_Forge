@@ -4,12 +4,10 @@ import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
-import { useWorkspace } from "../../context/WorkspaceContext";
 
 export default function Sidebar() {
   const pathname = usePathname();
   const { user, logout } = useAuth();
-  const { currentWorkspace } = useWorkspace();
 
   const workspaceNavItems = [
     { label: "Overview", href: "/dashboard", icon: "dashboard" },
@@ -25,7 +23,6 @@ export default function Sidebar() {
       label: "Agent Activity",
       href: "/agent-activity",
       icon: "smart_toy",
-      badge: "Active",
     },
     {
       label: "MCP Integrations",
@@ -43,11 +40,6 @@ export default function Sidebar() {
     "bg-white/[0.08] text-white border-l-2 border-[#83f0fd] font-medium";
   const inactiveLinkClass =
     "text-neutral-400 hover:text-white hover:bg-white/[0.04] font-normal";
-
-  const creditsPercent =
-    currentWorkspace?.creditsTotal && currentWorkspace?.creditsUsed
-      ? Math.round((currentWorkspace.creditsUsed / currentWorkspace.creditsTotal) * 100)
-      : 96;
 
   return (
     <aside className="fixed left-0 top-0 h-screen w-64 bg-[#111215] z-50 flex flex-col justify-between select-none border-r border-white/[0.06]">
@@ -131,22 +123,6 @@ export default function Sidebar() {
 
       {/* Bottom Footer Section */}
       <div className="p-4 border-t border-white/[0.06] flex flex-col gap-3 bg-[#111215]">
-        {/* Research Credits Meter */}
-        <div className="flex flex-col gap-1 px-1">
-          <div className="flex justify-between items-center text-[10px] font-mono-meta text-neutral-400">
-            <span>Research Credits</span>
-            <span className="text-white font-medium">
-              {(currentWorkspace?.creditsUsed || 4820).toLocaleString()} / {(currentWorkspace?.creditsTotal || 5000).toLocaleString()}
-            </span>
-          </div>
-          <div className="w-full bg-white/[0.08] h-1 rounded-full overflow-hidden">
-            <div
-              className="bg-[#83f0fd] h-full rounded-full transition-all duration-500"
-              style={{ width: `${creditsPercent}%` }}
-            />
-          </div>
-        </div>
-
         {/* Settings Navigation */}
         <Link
           href="/settings"

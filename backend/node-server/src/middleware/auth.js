@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../auth/index.js";
 import {
@@ -90,9 +91,7 @@ export async function requireAuth(req, res, next) {
     next();
   } catch (error) {
     next(
-      new AppError("Failed to validate authentication session", 401, "INVALID_SESSION", {
-        originalError: error.message,
-      })
+      new AppError("Failed to validate authentication session", 401, "INVALID_SESSION")
     );
   }
 }
@@ -118,17 +117,41 @@ export async function optionalAuth(req, res, next) {
   }
 }
 
+function constantTimeSecretEqual(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") {
+    return false;
+  }
+  if (!provided || !expected) {
+    return false;
+  }
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
+}
+
 /**
  * Middleware: Requires internal service authentication key (Node <-> Python AI engine).
  */
 export function requireInternalServiceAuth(req, res, next) {
-  const serviceKey =
-    req.headers["x-internal-service-key"] ||
-    (req.headers.authorization && req.headers.authorization.startsWith("Bearer ")
-      ? req.headers.authorization.slice(7)
-      : null);
+  const headerKey = req.headers["x-internal-service-key"];
+  const rawAuth = req.headers.authorization;
+  const bearerKey =
+    typeof rawAuth === "string" && rawAuth.startsWith("Bearer ")
+      ? rawAuth.slice(7).trim()
+      : null;
 
-  if (!serviceKey || serviceKey !== config.INTERNAL_SERVICE_SECRET) {
+  const serviceKey = typeof headerKey === "string" ? headerKey.trim() : bearerKey;
+  const nextSecret = config.INTERNAL_SERVICE_SECRET_NEXT?.trim() || "";
+
+  let isAuthorized = constantTimeSecretEqual(serviceKey, config.INTERNAL_SERVICE_SECRET);
+  if (!isAuthorized && nextSecret) {
+    isAuthorized = constantTimeSecretEqual(serviceKey, nextSecret);
+  }
+
+  if (!isAuthorized) {
     return next(
       new AppError("Invalid or missing internal service credentials", 403, "FORBIDDEN")
     );

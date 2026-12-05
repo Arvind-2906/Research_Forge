@@ -288,30 +288,140 @@ class MCPRepository:
                 await cur.execute(query, (status, result_json, error_message, duration_ms, now, call_id))
                 return cur.rowcount > 0
 
+    async def resolve_tool_record(
+        self,
+        tool_name: str,
+        workspace_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Resolves persisted MCPTool and parent MCPServer IDs for permission lookups."""
+        if workspace_id:
+            query = """
+                SELECT t.id AS "toolId", t."serverId" AS "serverId", s."workspaceId" AS "workspaceId",
+                       t."isEnabled" AS "toolEnabled", s."isEnabled" AS "serverEnabled"
+                FROM "MCPTool" t
+                JOIN "MCPServer" s ON t."serverId" = s.id
+                WHERE t.name = %s AND s."workspaceId" = %s
+                LIMIT 1
+            """
+            params = (tool_name, workspace_id)
+        else:
+            query = """
+                SELECT t.id AS "toolId", t."serverId" AS "serverId", s."workspaceId" AS "workspaceId",
+                       t."isEnabled" AS "toolEnabled", s."isEnabled" AS "serverEnabled"
+                FROM "MCPTool" t
+                JOIN "MCPServer" s ON t."serverId" = s.id
+                WHERE t.name = %s
+                ORDER BY t."discoveredAt" DESC
+                LIMIT 1
+            """
+            params = (tool_name,)
+
+        async with db.get_connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(query, params)
+                return await cur.fetchone()
+
+    async def resolve_workspace_context(
+        self,
+        run_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+    ) -> Dict[str, Optional[str]]:
+        """Resolves trusted workspaceId and caller WorkspaceRole from PostgreSQL."""
+        resolved_ws = workspace_id
+        resolved_role: Optional[str] = None
+
+        async with db.get_connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                if not resolved_ws and run_id:
+                    await cur.execute(
+                        """
+                        SELECT p."workspaceId" AS "workspaceId"
+                        FROM "ResearchRun" r
+                        JOIN "ResearchProject" p ON r."projectId" = p.id
+                        WHERE r.id = %s
+                        LIMIT 1
+                        """,
+                        (run_id,),
+                    )
+                    row = await cur.fetchone()
+                    if row:
+                        resolved_ws = row.get("workspaceId")
+
+                if resolved_ws and user_id:
+                    await cur.execute(
+                        """
+                        SELECT w."ownerId" AS "ownerId", wm.role::text AS "memberRole"
+                        FROM "Workspace" w
+                        LEFT JOIN "WorkspaceMember" wm
+                          ON w.id = wm."workspaceId" AND wm."userId" = %s
+                        WHERE w.id = %s
+                        LIMIT 1
+                        """,
+                        (user_id, resolved_ws),
+                    )
+                    ws_row = await cur.fetchone()
+                    if ws_row:
+                        if ws_row.get("ownerId") == user_id:
+                            resolved_role = "OWNER"
+                        elif ws_row.get("memberRole"):
+                            resolved_role = ws_row.get("memberRole")
+
+        return {"workspace_id": resolved_ws, "workspace_role": resolved_role}
+
     async def check_tool_permission(
         self,
         server_id: str,
         tool_id: str,
         user_id: Optional[str] = None,
         workspace_role: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Checks if a tool is permitted and whether it requires human approval."""
+    ) -> Optional[Dict[str, Any]]:
+        """Checks persisted MCPToolPermission rows. Returns None when no explicit record exists."""
+        valid_db_role = (
+            workspace_role.upper()
+            if workspace_role and workspace_role.upper() in ("OWNER", "ADMIN", "MEMBER", "VIEWER")
+            else None
+        )
         query = """
             SELECT "isAllowed", "requiresApproval"
             FROM "MCPToolPermission"
             WHERE "serverId" = %s AND "toolId" = %s
-              AND ("userId" = %s OR "workspaceRole" = %s::"WorkspaceRole" OR ("userId" IS NULL AND "workspaceRole" IS NULL))
-            ORDER BY "userId" NULLS LAST, "workspaceRole" NULLS LAST
+              AND (
+                (%s::text IS NOT NULL AND "userId" = %s::text)
+                OR (%s::text IS NOT NULL AND "workspaceRole" = %s::"WorkspaceRole")
+                OR ("userId" IS NULL AND "workspaceRole" IS NULL)
+              )
+            ORDER BY
+              CASE
+                WHEN %s::text IS NOT NULL AND "userId" = %s::text THEN 1
+                WHEN %s::text IS NOT NULL AND "workspaceRole" = %s::"WorkspaceRole" THEN 2
+                ELSE 3
+              END ASC
             LIMIT 1
         """
+        params = (
+            server_id,
+            tool_id,
+            user_id,
+            user_id,
+            valid_db_role,
+            valid_db_role,
+            user_id,
+            user_id,
+            valid_db_role,
+            valid_db_role,
+        )
         async with db.get_connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute(query, (server_id, tool_id, user_id, workspace_role))
+                await cur.execute(query, params)
                 res = await cur.fetchone()
                 if res:
-                    return res
-                # Default permission policy if not explicitly restricted: allowed, no approval needed
-                return {"isAllowed": True, "requiresApproval": False}
+                    return {
+                        "isAllowed": bool(res.get("isAllowed")),
+                        "requiresApproval": bool(res.get("requiresApproval")),
+                        "found": True,
+                    }
+                return None
 
     async def create_approval_request(
         self,

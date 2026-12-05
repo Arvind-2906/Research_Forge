@@ -28,6 +28,16 @@ export default function ProjectDetailsPage() {
   const [deleteRunTarget, setDeleteRunTarget] = useState(null);
   const [deletingRun, setDeletingRun] = useState(false);
 
+  const [removeRunTarget, setRemoveRunTarget] = useState(null);
+  const [removingRun, setRemovingRun] = useState(false);
+
+  const [showAttachModal, setShowAttachModal] = useState(false);
+  const [workspaceRuns, setWorkspaceRuns] = useState([]);
+  const [loadingWorkspaceRuns, setLoadingWorkspaceRuns] = useState(false);
+  const [selectedAttachIds, setSelectedAttachIds] = useState([]);
+  const [attachSearch, setAttachSearch] = useState("");
+  const [attachingRuns, setAttachingRuns] = useState(false);
+
   const [deleteDocTarget, setDeleteDocTarget] = useState(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
 
@@ -99,6 +109,66 @@ export default function ProjectDetailsPage() {
       setErrorMsg(err?.message || "Failed to delete research run.");
     } finally {
       setDeletingRun(false);
+    }
+  };
+
+  const handleConfirmRemoveRun = async () => {
+    if (!removeRunTarget) return;
+    setRemovingRun(true);
+    setErrorMsg("");
+    try {
+      await projectService.removeRun(projectId, removeRunTarget.id);
+      setRemoveRunTarget(null);
+      await loadProjectDetails();
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to remove research from project.");
+    } finally {
+      setRemovingRun(false);
+    }
+  };
+
+  const openAttachModal = async () => {
+    setErrorMsg("");
+    setSelectedAttachIds([]);
+    setAttachSearch("");
+    setShowAttachModal(true);
+    setLoadingWorkspaceRuns(true);
+    try {
+      const res = await researchService.listRuns({ limit: 100 });
+      const list = res?.data || res?.items || [];
+      const currentIds = new Set(runs.map((r) => r.id));
+      setWorkspaceRuns(
+        (Array.isArray(list) ? list : []).filter(
+          (r) => r.projectId !== projectId && !currentIds.has(r.id)
+        )
+      );
+    } catch {
+      setWorkspaceRuns([]);
+    } finally {
+      setLoadingWorkspaceRuns(false);
+    }
+  };
+
+  const toggleAttachSelection = (runId) => {
+    setSelectedAttachIds((prev) =>
+      prev.includes(runId) ? prev.filter((id) => id !== runId) : [...prev, runId]
+    );
+  };
+
+  const handleConfirmAttachRuns = async (e) => {
+    e.preventDefault();
+    if (selectedAttachIds.length === 0) return;
+    setAttachingRuns(true);
+    setErrorMsg("");
+    try {
+      await projectService.attachRuns(projectId, selectedAttachIds);
+      setShowAttachModal(false);
+      setSelectedAttachIds([]);
+      await loadProjectDetails();
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to add selected research runs.");
+    } finally {
+      setAttachingRuns(false);
     }
   };
 
@@ -176,12 +246,20 @@ export default function ProjectDetailsPage() {
               <span>Delete Project</span>
             </button>
             <Link
-              href="/knowledge-base"
+              href={`/knowledge-base?projectId=${projectId}`}
               className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
             >
               <span className="material-symbols-outlined text-base text-neutral-400">schema</span>
               <span>Knowledge Graph</span>
             </Link>
+            <button
+              type="button"
+              onClick={openAttachModal}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white border border-neutral-200 text-sm font-medium text-neutral-700 hover:bg-neutral-50 transition-all shadow-xs"
+            >
+              <span className="material-symbols-outlined text-base text-[#006972]">playlist_add</span>
+              <span>Add Existing Research</span>
+            </button>
             <Link
               href={`/research/new?projectId=${projectId}`}
               className="flex items-center gap-2 px-5 py-2 rounded-lg bg-neutral-900 text-white text-sm font-medium hover:bg-neutral-800 transition-all shadow-xs"
@@ -248,11 +326,10 @@ export default function ProjectDetailsPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-4 py-3 text-sm font-medium transition-all border-b-2 flex items-center gap-2 ${
-                active
-                ? "border-neutral-900 text-neutral-900"
-                : "border-transparent text-neutral-500 hover:text-neutral-900"
-              }`}
+              className={`px-4 py-3 text-sm font-medium transition-all border-b-2 flex items-center gap-2 ${active
+                  ? "border-neutral-900 text-neutral-900"
+                  : "border-transparent text-neutral-500 hover:text-neutral-900"
+                }`}
             >
               <span>{tab.label}</span>
               {tab.count !== undefined && (
@@ -273,14 +350,23 @@ export default function ProjectDetailsPage() {
               <span className="material-symbols-outlined text-[24px] text-neutral-300">biotech</span>
               <span className="text-xs font-medium text-neutral-700">No Research Runs in this Project</span>
               <p className="text-[11px] text-neutral-400 font-light">
-                Launch a research run configured to this project to track hypotheses and evidence here.
+                Launch a new research run or add existing workspace research into this project.
               </p>
-              <Link
-                href={`/research/new?projectId=${projectId}`}
-                className="mt-2 px-3.5 py-1.5 rounded-lg bg-[#121316] text-white text-xs font-medium hover:bg-neutral-800 transition-colors"
-              >
-                + Launch Research
-              </Link>
+              <div className="mt-2 flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={openAttachModal}
+                  className="px-3.5 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-800 text-xs font-medium hover:bg-neutral-50 transition-colors"
+                >
+                  + Add Existing Research
+                </button>
+                <Link
+                  href={`/research/new?projectId=${projectId}`}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#121316] text-white text-xs font-medium hover:bg-neutral-800 transition-colors"
+                >
+                  + Launch Research
+                </Link>
+              </div>
             </div>
           ) : (
             runs.map((r) => {
@@ -314,11 +400,10 @@ export default function ProjectDetailsPage() {
 
                   <div className="flex items-center gap-3 shrink-0">
                     <span
-                      className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
-                        isFinished
+                      className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${isFinished
                           ? "bg-neutral-100 text-neutral-700"
                           : "bg-teal-50 text-teal-800 border border-teal-200/60"
-                      }`}
+                        }`}
                     >
                       {r.status || "RUNNING"}
                     </span>
@@ -330,10 +415,18 @@ export default function ProjectDetailsPage() {
                     </Link>
                     <button
                       type="button"
+                      onClick={() => setRemoveRunTarget(r)}
+                      className="px-3 py-2 rounded-lg border border-neutral-200 bg-white text-xs font-medium text-neutral-600 hover:text-amber-700 hover:border-amber-200 hover:bg-amber-50/60 transition-colors"
+                      title="Remove from this project (keeps research in History)"
+                    >
+                      Remove
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setDeleteRunTarget(r)}
                       className="p-2 rounded-lg text-neutral-400 hover:text-red-600 hover:bg-red-50 transition-colors"
-                      title="Delete research run"
-                      aria-label="Delete research run"
+                      title="Delete research run permanently"
+                      aria-label="Delete research run permanently"
                     >
                       <span className="material-symbols-outlined text-[18px]">delete</span>
                     </button>
@@ -431,6 +524,119 @@ export default function ProjectDetailsPage() {
         onCancel={() => setDeleteRunTarget(null)}
         onConfirm={handleConfirmDeleteRun}
       />
+
+      <ConfirmModal
+        open={Boolean(removeRunTarget)}
+        title="Remove Research from Project?"
+        description={`This will remove "${removeRunTarget?.title || removeRunTarget?.question || "this research run"}" from "${projectTitle}". The research run and its dossier will remain intact in Research History.`}
+        confirmLabel="Remove from Project"
+        cancelLabel="Keep in Project"
+        variant="warning"
+        loading={removingRun}
+        onCancel={() => setRemoveRunTarget(null)}
+        onConfirm={handleConfirmRemoveRun}
+      />
+
+      {showAttachModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-7 shadow-2xl border border-neutral-200">
+            <h2 className="font-title-sm text-xl font-semibold text-neutral-900 mb-1">
+              Add Existing Research to {projectTitle}
+            </h2>
+            <p className="text-xs text-neutral-500 mb-5 font-light">
+              Select workspace research runs to move into this project along with their attached documents.
+            </p>
+
+            <form onSubmit={handleConfirmAttachRuns} className="flex flex-col gap-4">
+              <div className="flex items-center justify-between gap-3">
+                <input
+                  type="text"
+                  value={attachSearch}
+                  onChange={(e) => setAttachSearch(e.target.value)}
+                  placeholder="Search research runs..."
+                  className="flex-1 px-3.5 py-2 bg-neutral-50 focus:bg-white text-xs text-neutral-900 rounded-xl border border-neutral-200 focus:outline-none focus:border-[#006972]"
+                />
+                <span className="text-xs font-mono-meta text-[#006972] font-semibold shrink-0">
+                  {selectedAttachIds.length} selected
+                </span>
+              </div>
+
+              <div className="max-h-72 overflow-y-auto rounded-xl border border-neutral-200 divide-y divide-neutral-100 bg-neutral-50/40">
+                {loadingWorkspaceRuns ? (
+                  <div className="p-6 text-xs text-neutral-400 text-center">
+                    Loading available research runs...
+                  </div>
+                ) : workspaceRuns.length === 0 ? (
+                  <div className="p-6 text-xs text-neutral-500 text-center">
+                    All existing workspace research runs are already in this project.
+                  </div>
+                ) : (
+                  workspaceRuns
+                    .filter((r) => {
+                      const q = attachSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (r.title || r.question || "").toLowerCase().includes(q);
+                    })
+                    .map((r) => {
+                      const checked = selectedAttachIds.includes(r.id);
+                      return (
+                        <label
+                          key={r.id}
+                          className="p-3.5 flex items-start gap-3 cursor-pointer hover:bg-white transition-colors"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleAttachSelection(r.id)}
+                            className="mt-0.5 accent-[#006972]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-neutral-900 line-clamp-2">
+                              {r.title || r.question}
+                            </div>
+                            <div className="text-[11px] text-neutral-400 font-mono-meta flex flex-wrap items-center gap-2 mt-1">
+                              <span>{r.status}</span>
+                              <span>·</span>
+                              <span>
+                                Currently in:{" "}
+                                <strong className="text-neutral-600 font-medium">
+                                  {r.project?.isUnassigned
+                                    ? "Unassigned"
+                                    : r.project?.title || "Workspace"}
+                                </strong>
+                              </span>
+                              <span>·</span>
+                              <span>{formatResearchTimestamp(r.createdAt)}</span>
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-neutral-100">
+                <button
+                  type="button"
+                  onClick={() => setShowAttachModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-neutral-600 hover:bg-neutral-100 transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={attachingRuns || selectedAttachIds.length === 0}
+                  className="px-5 py-2 rounded-xl bg-[#121316] text-white text-xs font-semibold hover:bg-neutral-800 transition-colors shadow-sm disabled:opacity-50"
+                >
+                  {attachingRuns
+                    ? "Adding..."
+                    : `Add to Project${selectedAttachIds.length > 0 ? ` (${selectedAttachIds.length})` : ""}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={Boolean(deleteDocTarget)}

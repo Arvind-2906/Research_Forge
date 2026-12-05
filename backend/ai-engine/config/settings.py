@@ -4,11 +4,12 @@ Loads environment variables with Pydantic validation.
 """
 
 from functools import lru_cache
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     PORT: int = 8000
     ENVIRONMENT: str = "development"
 
@@ -18,7 +19,22 @@ class Settings(BaseSettings):
 
     # Inter-Service Communication
     NODE_BACKEND_URL: str = "http://localhost:5000"
-    INTERNAL_SERVICE_SECRET: str = "rf_internal_sec_9a2b4c6d8e0f123456789abcdef01234"
+    INTERNAL_SERVICE_SECRET: str = ""
+    INTERNAL_SERVICE_SECRET_NEXT: str = ""
+
+    @model_validator(mode="after")
+    def validate_internal_secrets(self) -> "Settings":
+        secret = (self.INTERNAL_SERVICE_SECRET or "").strip()
+        if not secret or len(secret) < 32:
+            raise ValueError(
+                "INTERNAL_SERVICE_SECRET must be configured via environment with at least 32 characters."
+            )
+        next_secret = (self.INTERNAL_SERVICE_SECRET_NEXT or "").strip()
+        if next_secret and len(next_secret) < 32:
+            raise ValueError(
+                "INTERNAL_SERVICE_SECRET_NEXT must be at least 32 characters when provided."
+            )
+        return self
 
     # LLM & Embedding Models
     GROQ_API_KEY: str = ""

@@ -294,8 +294,24 @@ test("Access & Refresh tokens - enforces 15m access, 2h idle, and 4h hard sessio
     assert.equal(refreshRes.status, 200);
     const refreshData = await refreshRes.json();
     assert.equal(refreshData.success, true);
-    assert.ok(refreshData.accessToken);
+    assert.equal(refreshData.accessToken, undefined);
+    assert.ok(refreshData.accessTokenExpiresAt);
     assert.equal(refreshData.maxSessionLifetimeHours, 4);
+    const setCookieHeader = refreshRes.headers.get("set-cookie") || "";
+    assert.ok(setCookieHeader.includes(`${ACCESS_COOKIE_NAME}=`));
+    assert.ok(setCookieHeader.includes(`${REFRESH_COOKIE_NAME}=`));
+
+    // Replay of the already-rotated refresh token must be rejected and revoke session
+    const replayRes = await fetch(`http://localhost:${port}/api/auth/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${REFRESH_COOKIE_NAME}=${pair.refreshToken}`,
+      },
+    });
+    assert.equal(replayRes.status, 401);
+    const replayBody = await replayRes.json();
+    assert.equal(replayBody.error.code, "REFRESH_TOKEN_REPLAY");
 
     // 5. Session older than 4h cannot be refreshed and is purged
     const oldRefresh = signJwtToken(

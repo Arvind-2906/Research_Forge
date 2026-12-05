@@ -1,17 +1,18 @@
 import { Router } from "express";
 import { ResearchController } from "../controllers/researchController.js";
 import { requireAuth } from "../middleware/auth.js";
+import { researchLimiter } from "../middleware/rateLimiter.js";
 
 const router = Router();
 
 router.use(requireAuth);
 
 // Runs collection routes (support both /api/research/runs and /api/research without redirects)
-router.post("/runs", ResearchController.createRun);
+router.post("/runs", researchLimiter, ResearchController.createRun);
 router.get("/runs", ResearchController.listRuns);
 router.delete("/runs", ResearchController.deleteAllRuns);
 
-router.post("/", ResearchController.createRun);
+router.post("/", researchLimiter, ResearchController.createRun);
 router.get("/", ResearchController.listRuns);
 router.delete("/", ResearchController.deleteAllRuns);
 

@@ -15,12 +15,12 @@ export const updateWorkspaceSchema = z.object({
 export const addMemberSchema = z.object({
   email: z.string().email("Valid email required").optional(),
   userId: z.string().optional(),
-  role: z.enum(["OWNER", "ADMIN", "MEMBER"]).default("MEMBER"),
+  role: z.enum(["OWNER", "ADMIN", "MEMBER", "VIEWER"]).default("MEMBER"),
 }).refine((data) => data.email || data.userId, {
   message: "Either email or userId must be provided to add a member",
 });
 
 export const updateMemberRoleSchema = z.object({
-  role: z.enum(["OWNER", "ADMIN", "MEMBER"]),
+  role: z.enum(["OWNER", "ADMIN", "MEMBER", "VIEWER"]),
 });
 

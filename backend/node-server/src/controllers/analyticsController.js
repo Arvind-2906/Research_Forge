@@ -60,5 +60,15 @@ export class AnalyticsController {
       next(error);
     }
   }
+
+  static async getActivity(req, res, next) {
+    try {
+      const workspaceId = req.query.workspaceId || req.headers["x-workspace-id"];
+      const data = await AnalyticsService.getActivityTelemetry(workspaceId, req.user.id);
+      res.status(200).json({ success: true, data });
+    } catch (error) {
+      next(error);
+    }
+  }
 }
 

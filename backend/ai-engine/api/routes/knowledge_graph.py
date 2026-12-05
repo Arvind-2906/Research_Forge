@@ -5,14 +5,19 @@ local neighborhood expansion, and automatic graph population from research runs.
 """
 
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException, status, Query
+from fastapi import APIRouter, HTTPException, status, Query, Depends
 from pydantic import BaseModel, Field
 
+from api.dependencies.auth import verify_internal_service_key
 from utils.logger import logger
 from database.repositories.knowledge_graph_repository import knowledge_graph_repository
 from services.knowledge_graph_service import knowledge_graph_service
 
-router = APIRouter(prefix="/api/v1/kg", tags=["Knowledge Graph"])
+router = APIRouter(
+    prefix="/api/v1/kg",
+    tags=["Knowledge Graph"],
+    dependencies=[Depends(verify_internal_service_key)],
+)
 
 
 class NodeCreateRequest(BaseModel):
@@ -72,7 +77,7 @@ async def create_node(req: NodeCreateRequest):
         logger.error(f"[KG] Node creation failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create knowledge node: {e}",
+            detail="Failed to create knowledge node due to an internal error.",
         )
 
 
@@ -145,7 +150,7 @@ async def create_edge(req: EdgeCreateRequest):
         logger.error(f"[KG] Edge creation failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create edge: {e}",
+            detail="Failed to create knowledge edge due to an internal error.",
         )
 
 
@@ -196,6 +201,6 @@ async def populate_from_run(run_id: str, req: PopulateRunRequest):
         logger.error(f"[KG] Population from run failed: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to populate knowledge graph from run: {e}",
+            detail="Failed to populate knowledge graph due to an internal error.",
         )
 

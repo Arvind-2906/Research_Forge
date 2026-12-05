@@ -236,8 +236,10 @@ export class ResearchController {
 
   static async deleteAllRuns(req, res, next) {
     try {
-      const result = await ResearchService.deleteAllRuns(req.user.id);
-      res.status(200).json({ success: true, data: result, message: "All research runs deleted successfully" });
+      const workspaceId =
+        req.query?.workspaceId || req.body?.workspaceId || req.headers["x-workspace-id"];
+      const result = await ResearchService.deleteAllRuns(req.user.id, workspaceId);
+      res.status(200).json({ success: true, data: result, message: "Workspace research runs deleted successfully" });
     } catch (error) {
       next(error);
     }

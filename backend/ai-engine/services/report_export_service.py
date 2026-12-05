@@ -7,6 +7,7 @@ performs citation verification, coverage analysis, and provenance validation.
 import os
 import re
 import io
+import html
 from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +35,44 @@ class ReportExportService:
     def __init__(self, export_dir: str = "storage/exports"):
         self.export_dir = Path(export_dir)
         self.export_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def sanitize_filename(raw_name: Optional[str], fallback: str = "report_export.bin") -> str:
+        """Restricts an export filename to safe single-component ASCII characters."""
+        if not raw_name or not isinstance(raw_name, str):
+            return fallback
+        base = Path(raw_name.replace("\\", "/")).name
+        cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
+        if not cleaned or ".." in cleaned:
+            return fallback
+        return cleaned
+
+    def build_contained_path(self, report_id: str, ext: str, filename: Optional[str] = None) -> Path:
+        """Builds a canonical path guaranteed to reside inside self.export_dir."""
+        export_root = self.export_dir.resolve()
+        safe_id_slug = self.sanitize_filename(str(report_id or "report"), "report")
+        default_name = f"{safe_id_slug}_{int(datetime.now().timestamp())}.{ext.lstrip('.')}"
+        safe_fname = self.sanitize_filename(filename or default_name, default_name)
+        candidate = (export_root / safe_fname).resolve()
+        if not candidate.is_relative_to(export_root):
+            raise ValueError("Resolved export path escapes export root directory.")
+        return candidate
+
+    def verify_contained_storage_path(self, storage_key: str) -> Path:
+        """Resolves a stored storageKey and verifies strict containment inside self.export_dir."""
+        if not storage_key or not isinstance(storage_key, str) or "\x00" in storage_key:
+            raise PermissionError("Missing or malformed export storage key.")
+
+        export_root = self.export_dir.resolve()
+        raw_path = Path(storage_key)
+        candidate = raw_path.resolve() if raw_path.is_absolute() else (export_root.parent.parent / raw_path).resolve()
+        # Also allow paths stored relative to export_root itself (filename only)
+        if not candidate.is_relative_to(export_root) and not raw_path.is_absolute() and len(raw_path.parts) == 1:
+            candidate = (export_root / raw_path.name).resolve()
+
+        if not candidate.is_relative_to(export_root):
+            raise PermissionError("Export storage path resolves outside allowed export directory.")
+        return candidate
 
     def export_markdown(
         self,
@@ -103,42 +142,52 @@ class ReportExportService:
         citations: Optional[List[Dict[str, Any]]] = None,
         filename: Optional[str] = None,
     ) -> Tuple[str, int]:
-        """Compiles the report into a styled standalone HTML document and saves to disk."""
+        """Compiles the report into a styled standalone HTML document with strict XSS escaping."""
         citations = citations or []
-        report_id = report.get("id", "report")
-        fname = filename or f"{report_id}_{int(datetime.now().timestamp())}.html"
-        out_path = self.export_dir / fname
+        raw_report_id = str(report.get("id", "report"))
+        out_path = self.build_contained_path(raw_report_id, "html", filename=filename)
 
-        title = report.get("title", "Research Report")
-        summary = report.get("executiveSummary", "")
-        content = report.get("contentMarkdown", "")
-        created_at = report.get("createdAt") or datetime.now(timezone.utc).isoformat()
-        version = report.get("version", 1)
+        title = html.escape(str(report.get("title", "Research Report")), quote=True)
+        summary_raw = str(report.get("executiveSummary") or "")
+        summary = html.escape(summary_raw, quote=True)
+        content = str(report.get("contentMarkdown") or "")
+        created_at = html.escape(
+            str(report.get("createdAt") or datetime.now(timezone.utc).isoformat()), quote=True
+        )
+        version = html.escape(str(report.get("version", 1)), quote=True)
+        report_id_escaped = html.escape(raw_report_id, quote=True)
 
-        # Basic paragraph and heading formatting
+        # Escape all untrusted Markdown text FIRST, then apply controlled formatting tags
         body_html = []
         for block in content.split("\n\n"):
             block = block.strip()
             if not block:
                 continue
             if block.startswith("### "):
-                body_html.append(f"<h3>{block[4:]}</h3>")
+                body_html.append(f"<h3>{html.escape(block[4:], quote=True)}</h3>")
             elif block.startswith("## "):
-                body_html.append(f"<h2>{block[3:]}</h2>")
+                body_html.append(f"<h2>{html.escape(block[3:], quote=True)}</h2>")
             elif block.startswith("# "):
-                body_html.append(f"<h1>{block[2:]}</h1>")
+                body_html.append(f"<h1>{html.escape(block[2:], quote=True)}</h1>")
             else:
-                formatted_para = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", block)
+                escaped_block = html.escape(block, quote=True)
+                formatted_para = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", escaped_block)
                 formatted_para = re.sub(r"\*(.*?)\*", r"<em>\1</em>", formatted_para)
                 formatted_para = re.sub(r"\[\^?(\d+)\]", r"<sup>[\1]</sup>", formatted_para)
                 body_html.append(f"<p>{formatted_para}</p>")
 
         citation_rows = []
         for c in sorted(citations, key=lambda x: x.get("citationNumber", 0)):
-            num = c.get("citationNumber", 0)
-            claim = c.get("citationText") or c.get("claim", {}).get("claim") or "General Citation"
-            quote = c.get("evidence", {}).get("supportingQuote") or "Direct source citation"
-            loc = c.get("locator") or c.get("anchor") or "N/A"
+            num = html.escape(str(c.get("citationNumber", 0)), quote=True)
+            claim = html.escape(
+                str(c.get("citationText") or (c.get("claim") or {}).get("claim") or "General Citation"),
+                quote=True,
+            )
+            quote = html.escape(
+                str((c.get("evidence") or {}).get("supportingQuote") or "Direct source citation"),
+                quote=True,
+            )
+            loc = html.escape(str(c.get("locator") or c.get("anchor") or "N/A"), quote=True)
             citation_rows.append(
                 f"<tr><td>[{num}]</td><td>{claim}</td><td>{quote}</td><td><code>{loc}</code></td></tr>"
             )
@@ -188,7 +237,7 @@ class ReportExportService:
 <body>
     <h1>{title}</h1>
     <div class="metadata">
-        Generated: {created_at} &bull; Version: {version} &bull; Report ID: <code>{report_id}</code>
+        Generated: {created_at} &bull; Version: {version} &bull; Report ID: <code>{report_id_escaped}</code>
     </div>
     {f'<div class="executive-summary"><h3>Executive Summary</h3><p>{summary}</p></div>' if summary else ''}
     {''.join(body_html)}
@@ -213,8 +262,7 @@ class ReportExportService:
         """Compiles the report into a styled Word (.docx) document and saves to disk."""
         citations = citations or []
         report_id = report.get("id", "report")
-        fname = filename or f"{report_id}_{int(datetime.now().timestamp())}.docx"
-        out_path = self.export_dir / fname
+        out_path = self.build_contained_path(str(report_id), "docx", filename=filename)
 
         doc = docx.Document()
 
@@ -300,8 +348,7 @@ class ReportExportService:
         """Compiles the report into a styled PDF document and saves to disk."""
         citations = citations or []
         report_id = report.get("id", "report")
-        fname = filename or f"{report_id}_{int(datetime.now().timestamp())}.pdf"
-        out_path = self.export_dir / fname
+        out_path = self.build_contained_path(str(report_id), "pdf", filename=filename)
 
         doc = SimpleDocTemplate(
             str(out_path),

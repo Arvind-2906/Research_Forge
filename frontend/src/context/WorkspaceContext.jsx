@@ -11,8 +11,6 @@ const DEFAULT_WORKSPACE = {
   version: "v2.4",
   slug: "quantum-ai-systems",
   role: "OWNER",
-  creditsUsed: 4820,
-  creditsTotal: 5000,
 };
 
 export function WorkspaceProvider({ children }) {

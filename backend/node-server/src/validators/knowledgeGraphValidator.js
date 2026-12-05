@@ -1,5 +1,24 @@
 import { z } from "zod";
 
+const nodeMetadataSchema = z
+  .record(z.any())
+  .refine((meta) => {
+    if (!meta || meta.url === undefined || meta.url === null || meta.url === "") {
+      return true;
+    }
+    if (typeof meta.url !== "string") {
+      return false;
+    }
+    try {
+      const parsed = new URL(meta.url);
+      return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "doc:";
+    } catch {
+      return false;
+    }
+  }, "metadata.url must use http, https, or doc protocol")
+  .optional()
+  .nullable();
+
 export const createNodeSchema = z.object({
   workspaceId: z.string().min(1, "Workspace ID is required"),
   name: z.string().min(1, "Node name is required"),
@@ -17,7 +36,7 @@ export const createNodeSchema = z.object({
     ])
     .default("CONCEPT"),
   description: z.string().optional().nullable(),
-  metadata: z.record(z.any()).optional().nullable(),
+  metadata: nodeMetadataSchema,
   deduplicate: z.boolean().optional().default(true),
 });
 
@@ -37,7 +56,7 @@ export const updateNodeSchema = z.object({
     ])
     .optional(),
   description: z.string().optional().nullable(),
-  metadata: z.record(z.any()).optional().nullable(),
+  metadata: nodeMetadataSchema,
 });
 
 export const createEdgeSchema = z.object({
@@ -62,6 +81,7 @@ export const createEdgeSchema = z.object({
 
 export const searchGraphSchema = z.object({
   workspaceId: z.string().optional().nullable(),
+  projectId: z.string().optional().nullable(),
   runId: z.string().optional().nullable(),
   query: z.string().min(1, "Search query is required"),
   nodeType: z.string().optional().nullable(),

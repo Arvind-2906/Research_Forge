@@ -37,5 +37,13 @@ export const analyticsService = {
     const res = await api.get(url);
     return res.data;
   },
+
+  async getActivity(workspaceId) {
+    const url = workspaceId
+      ? `/analytics/activity?workspaceId=${encodeURIComponent(workspaceId)}`
+      : "/analytics/activity";
+    const res = await api.get(url);
+    return res.data;
+  },
 };
 

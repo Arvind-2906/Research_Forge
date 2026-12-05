@@ -8,6 +8,7 @@ creating persistent SourceSnapshots.
 import html
 import re
 from html.parser import HTMLParser
+from urllib.parse import urljoin
 from typing import List, Dict, Any, Optional
 import httpx
 from pydantic import BaseModel, Field
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field
 from mcp.manager import mcp_manager
 from database.repositories import source_repository, event_repository
 from utils.logger import logger
-from utils.security import is_safe_url
+from utils.security import is_safe_url, resolve_and_validate_url
 
 
 class WebPageToMarkdownParser(HTMLParser):
@@ -118,9 +119,47 @@ class WebPageToMarkdownParser(HTMLParser):
         return clean
 
 
+MAX_SCRAPE_REDIRECTS = 3
+MAX_SCRAPE_BYTES = 2 * 1024 * 1024  # 2 MB response cap
+
+
+def _create_pinned_dns_transport(pinned_hosts: Dict[str, str]) -> httpx.AsyncHTTPTransport:
+    """Creates an HTTPX transport whose TCP sockets connect strictly to pre-validated IPs (prevents DNS rebinding)."""
+    import httpcore
+    from httpcore._backends.auto import AutoBackend
+
+    class _PinnedDNSNetworkBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self):
+            self._delegate = AutoBackend()
+
+        async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            normalized = (host or "").lower().rstrip(".")
+            target_ip = pinned_hosts.get(normalized)
+            if not target_ip:
+                raise httpcore.ConnectError(f"Blocked unpinned DNS connection attempt for host '{host}'")
+            return await self._delegate.connect_tcp(
+                host=target_ip,
+                port=port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+
+        async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+            raise httpcore.ConnectError("Unix socket connections are prohibited.")
+
+        async def sleep(self, seconds):
+            return await self._delegate.sleep(seconds)
+
+    transport = httpx.AsyncHTTPTransport(verify=True)
+    transport._pool._network_backend = _PinnedDNSNetworkBackend()
+    return transport
+
+
 async def direct_scrape_url(url: str, max_chars: int = 25000) -> Dict[str, Any]:
-    """Directly scrapes webpage HTML via HTTPX with SSRF validation and converts to Markdown."""
-    if not is_safe_url(url):
+    """Directly scrapes webpage HTML via HTTPX with DNS-pinned SSRF hop validation, TLS verification, and size limits."""
+    initial_resolved = resolve_and_validate_url(url)
+    if not initial_resolved:
         logger.warning(f"[SourceExtractionAgent] Blocked unsafe/internal URL: {url}")
         return {"content": "", "title": ""}
 
@@ -133,32 +172,80 @@ async def direct_scrape_url(url: str, max_chars: int = 25000) -> Dict[str, Any]:
         "Accept-Language": "en-US,en;q=0.9",
     }
 
+    current_url = url
+    pinned_hosts: Dict[str, str] = {initial_resolved[0]: initial_resolved[1]}
     try:
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, verify=False) as client:
-            resp = await client.get(url, headers=headers)
-            if resp.status_code != 200:
-                logger.debug(f"[SourceExtractionAgent] Direct scrape HTTP {resp.status_code} for {url}")
-                return {"content": "", "title": ""}
+        timeout = httpx.Timeout(12.0, connect=5.0, read=10.0)
+        client_kwargs: Dict[str, Any] = {
+            "timeout": timeout,
+            "follow_redirects": False,
+            "verify": True,
+        }
+        if getattr(httpx.AsyncClient, "__module__", "").startswith("httpx"):
+            client_kwargs["transport"] = _create_pinned_dns_transport(pinned_hosts)
 
-            content_type = resp.headers.get("content-type", "").lower()
-            if (
-                "text/html" not in content_type
-                and "application/xhtml" not in content_type
-                and "text/plain" not in content_type
-            ):
-                return {"content": "", "title": ""}
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            for hop in range(MAX_SCRAPE_REDIRECTS + 1):
+                if hop > 0:
+                    hop_resolved = resolve_and_validate_url(current_url)
+                    if not hop_resolved:
+                        logger.warning(f"[SourceExtractionAgent] Blocked unsafe redirect target: {current_url}")
+                        return {"content": "", "title": ""}
+                    pinned_hosts[hop_resolved[0]] = hop_resolved[1]
 
-            html_text = resp.text
-            parser = WebPageToMarkdownParser()
-            parser.feed(html_text)
-            markdown_content = parser.get_markdown()[:max_chars]
+                async with client.stream("GET", current_url, headers=headers) as resp:
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        if not location or hop >= MAX_SCRAPE_REDIRECTS:
+                            logger.warning(f"[SourceExtractionAgent] Redirect limit or missing location for {current_url}")
+                            return {"content": "", "title": ""}
+                        current_url = urljoin(current_url, location.strip())
+                        continue
 
-            return {
-                "content": markdown_content,
-                "title": parser.title.strip() if parser.title else "",
-            }
+                    if resp.status_code != 200:
+                        logger.debug(f"[SourceExtractionAgent] Direct scrape HTTP {resp.status_code} for {current_url}")
+                        return {"content": "", "title": ""}
+
+                    content_type = resp.headers.get("content-type", "").lower()
+                    if (
+                        "text/html" not in content_type
+                        and "application/xhtml" not in content_type
+                        and "text/plain" not in content_type
+                    ):
+                        return {"content": "", "title": ""}
+
+                    content_length = resp.headers.get("content-length")
+                    if content_length:
+                        try:
+                            if int(content_length) > MAX_SCRAPE_BYTES:
+                                logger.warning(f"[SourceExtractionAgent] Rejected oversized response ({content_length} bytes) for {current_url}")
+                                return {"content": "", "title": ""}
+                        except ValueError:
+                            pass
+
+                    chunks = []
+                    total_bytes = 0
+                    async for chunk in resp.aiter_bytes():
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_SCRAPE_BYTES:
+                            logger.warning(f"[SourceExtractionAgent] Truncated/aborted response exceeding {MAX_SCRAPE_BYTES} bytes for {current_url}")
+                            return {"content": "", "title": ""}
+                        chunks.append(chunk)
+
+                    encoding = resp.encoding or "utf-8"
+                    html_text = b"".join(chunks).decode(encoding, errors="replace")
+                    parser = WebPageToMarkdownParser()
+                    parser.feed(html_text)
+                    markdown_content = parser.get_markdown()[:max_chars]
+
+                    return {
+                        "content": markdown_content,
+                        "title": parser.title.strip() if parser.title else "",
+                    }
+
+        return {"content": "", "title": ""}
     except Exception as e:
-        logger.debug(f"[SourceExtractionAgent] Direct scrape error for {url}: {e}")
+        logger.debug(f"[SourceExtractionAgent] Direct scrape error for {current_url}: {e}")
         return {"content": "", "title": ""}
 
 
@@ -210,6 +297,7 @@ class SourceExtractionAgent:
         run_id: str,
         sources: List[Dict[str, Any]],
         workspace_id: Optional[str] = None,
+        user_id: Optional[str] = None,
         max_extract: int = 8,
     ) -> SourceExtractionOutput:
         """Extracts deep content for top sources and creates database snapshots."""
@@ -240,6 +328,7 @@ class SourceExtractionAgent:
                         tool_name="firecrawl_scrape",
                         arguments={"url": url, "formats": ["markdown"]},
                         run_id=run_id,
+                        user_id=user_id,
                         workspace_id=workspace_id,
                     )
                     if scrape_resp.status in ("SUCCESS", "COMPLETED") and isinstance(scrape_resp.result, dict):

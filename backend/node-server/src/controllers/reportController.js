@@ -1,4 +1,9 @@
 import { ReportService } from "../services/reportService.js";
+import {
+  updateReportSchema,
+  addCitationSchema,
+  createExportSchema,
+} from "../validators/reportValidator.js";
 
 export class ReportController {
   static async list(req, res, next) {
@@ -21,7 +26,8 @@ export class ReportController {
 
   static async update(req, res, next) {
     try {
-      const updated = await ReportService.updateReport(req.params.reportId, req.user.id, req.body);
+      const validated = updateReportSchema.parse(req.body || {});
+      const updated = await ReportService.updateReport(req.params.reportId, req.user.id, validated);
       res.status(200).json({ success: true, data: updated });
     } catch (error) {
       next(error);
@@ -48,7 +54,8 @@ export class ReportController {
 
   static async addCitation(req, res, next) {
     try {
-      const citation = await ReportService.addCitation(req.params.reportId, req.user.id, req.body);
+      const validated = addCitationSchema.parse(req.body || {});
+      const citation = await ReportService.addCitation(req.params.reportId, req.user.id, validated);
       res.status(201).json({ success: true, data: citation });
     } catch (error) {
       next(error);
@@ -70,8 +77,12 @@ export class ReportController {
 
   static async createExport(req, res, next) {
     try {
-      const format = req.body.format || "MARKDOWN";
-      const exportItem = await ReportService.createExport(req.params.reportId, req.user.id, format);
+      const validated = createExportSchema.parse(req.body || {});
+      const exportItem = await ReportService.createExport(
+        req.params.reportId,
+        req.user.id,
+        validated.format
+      );
       res.status(201).json({ success: true, data: exportItem });
     } catch (error) {
       next(error);
@@ -93,12 +104,14 @@ export class ReportController {
         req.params.exportId,
         req.user.id
       );
+      const safeFileName = ReportService.sanitizeExportFilename(fileName, "report_export.bin");
       if (buffer) {
         res.setHeader("Content-Type", contentType || "application/octet-stream");
-        res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+        res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
         return res.status(200).send(buffer);
       }
-      return res.download(filePath, fileName);
+      res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+      return res.download(filePath, safeFileName);
     } catch (error) {
       next(error);
     }

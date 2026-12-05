@@ -13,6 +13,17 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
     """LangGraph node: Executes parallel web search queries and deduplicates discovered sources."""
     run_id = state.get("run_id", "default_run")
     workspace_id = state.get("workspace_id")
+    user_id = state.get("user_id")
+    spec = state.get("research_specification") or {}
+    if spec.get("external_search_enabled") is False:
+        logger.info(f"[GraphNode:WebResearch] External web search disabled for run {run_id}; skipping.")
+        return {
+            "discovered_sources": [],
+            "current_phase": "SOURCE_DISCOVERY",
+            "current_status": "SOURCES_DISCOVERED",
+            "active_agents": ["WebResearchAgent"],
+        }
+
     current_iter = state.get("research_iterations", 1)
 
     # In follow-up iterations, prioritize the targeted follow_up_queries specifically formulated for missing aspects
@@ -30,6 +41,7 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
         run_id=run_id,
         queries=queries,
         workspace_id=workspace_id,
+        user_id=user_id,
         max_results_per_query=5,
     )
 

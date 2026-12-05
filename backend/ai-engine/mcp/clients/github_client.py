@@ -3,6 +3,7 @@
 Provides read-only GitHub repository and code research functionality.
 """
 
+import re
 import time
 from typing import List, Dict, Any
 import httpx
@@ -11,6 +12,20 @@ from config.settings import get_settings
 from mcp.clients.base_client import BaseMCPClient
 from schemas.mcp import MCPToolDefinition, MCPToolResult
 from utils.logger import logger
+
+GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def validate_github_identifier(owner: str, repo: str) -> bool:
+    """Strictly validates GitHub owner and repository identifiers against path traversal."""
+    if not owner or not repo:
+        return False
+    if not GITHUB_OWNER_RE.match(owner):
+        return False
+    if not GITHUB_REPO_RE.match(repo) or repo in (".", "..") or ".." in repo:
+        return False
+    return True
 
 
 class GitHubMCPClient(BaseMCPClient):
@@ -72,10 +87,16 @@ class GitHubMCPClient(BaseMCPClient):
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 if tool_name == "github_get_repository":
-                    owner = arguments.get("owner", "").strip()
-                    repo = arguments.get("repo", "").strip()
+                    owner = str(arguments.get("owner", "")).strip()
+                    repo = str(arguments.get("repo", "")).strip()
                     if not owner or not repo:
                         return MCPToolResult(success=False, error="Missing required parameters: owner and repo")
+                    if not validate_github_identifier(owner, repo):
+                        return MCPToolResult(
+                            success=False,
+                            error="Invalid GitHub repository identifier: disallowed characters or traversal sequence.",
+                            duration_ms=0.0,
+                        )
 
                     url = f"{self.endpoint}/repos/{owner}/{repo}"
                     resp = await client.get(url, headers=headers)

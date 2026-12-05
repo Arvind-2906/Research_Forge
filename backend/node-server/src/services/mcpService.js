@@ -1,5 +1,8 @@
 import { prisma } from "./prisma.js";
 import { AIEngineClient } from "./aiEngineClient.js";
+import { WorkspaceService } from "./workspaceService.js";
+import { ResearchService } from "./researchService.js";
+import { AppError } from "../middleware/errorHandler.js";
 import { logger } from "../utils/logger.js";
 
 const DEFAULT_MCP_SERVERS = [
@@ -116,106 +119,115 @@ const DEFAULT_MCP_SERVERS = [
 
 export class MCPService {
   /**
-   * List all configured and discovered MCP servers
+   * Resolves and strictly authorizes the caller's access to a workspace for MCP operations.
    */
-  static async listServers(workspaceId) {
-    try {
-      const validWsId = workspaceId && workspaceId !== "ws_default_01" ? workspaceId : null;
-      let dbServers = [];
-
-      try {
-        dbServers = await prisma.mCPServer.findMany({
-          where: validWsId ? { workspaceId: validWsId } : {},
-          include: {
-            tools: true,
-            _count: {
-              select: { tools: true, toolCalls: true },
-            },
-          },
-          orderBy: { createdAt: "desc" },
-        });
-      } catch (dbErr) {
-        logger.warn(`[MCPService] prisma findMany notice: ${dbErr.message}`);
-      }
-
-      if (!dbServers || dbServers.length === 0) {
-        return DEFAULT_MCP_SERVERS;
-      }
-
-      const mapped = dbServers.map((s) => ({
-        id: s.id,
-        name: s.name,
-        code: s.name.slice(0, 2).toUpperCase(),
-        status: (s.status || "CONNECTED").toLowerCase(),
-        description: s.description || "Custom MCP server integration.",
-        latency: "24ms",
-        transportUri: s.endpoint,
-        transportType: s.transport === "STREAMABLE_HTTP" ? "Remote HTTP" : s.transport,
-        authToken: s.authType === "NONE" ? "Public" : "Configured",
-        rateLimit: "100 calls / min",
-        toolCount: s._count?.tools || s.tools?.length || 0,
-        tools: s.tools?.map((t) => ({
-          name: t.name,
-          type: "MCP Tool",
-          description: t.description || "Discovered MCP tool",
-          schema: t.inputSchema || { type: "object", properties: {} },
-        })) || [],
-      }));
-
-      // Merge with default providers
-      const existingIds = new Set(mapped.map((m) => m.id.toLowerCase()));
-      return [...mapped, ...DEFAULT_MCP_SERVERS.filter((d) => !existingIds.has(d.id.toLowerCase()))];
-    } catch (error) {
-      logger.error(`[MCPService] listServers error: ${error.message}`);
-      return DEFAULT_MCP_SERVERS;
+  static async resolveAuthorizedWorkspace(workspaceId, userId, allowedRoles = []) {
+    if (!userId) {
+      throw new AppError("Authentication required", 401, "UNAUTHORIZED");
     }
+
+    let ws = null;
+    if (!workspaceId || workspaceId === "ws_default_01") {
+      const defaultWs = await WorkspaceService.getOrCreateDefaultWorkspace(userId);
+      ws = await prisma.workspace.findUnique({
+        where: { id: defaultWs.id },
+        include: { members: { where: { userId } } },
+      });
+    } else {
+      ws = await prisma.workspace.findUnique({
+        where: { id: workspaceId },
+        include: { members: { where: { userId } } },
+      });
+    }
+
+    if (!ws) {
+      throw new AppError("Workspace not found", 404, "WORKSPACE_NOT_FOUND");
+    }
+
+    const isOwner = ws.ownerId === userId;
+    const member = ws.members?.[0];
+    if (!isOwner && !member) {
+      throw new AppError("Access denied to this workspace", 403, "WORKSPACE_FORBIDDEN");
+    }
+
+    const effectiveRole = isOwner ? "OWNER" : member.role;
+    if (allowedRoles.length > 0 && !allowedRoles.includes(effectiveRole)) {
+      throw new AppError(
+        `Insufficient workspace permissions. Required one of: ${allowedRoles.join(", ")}`,
+        403,
+        "INSUFFICIENT_ROLE"
+      );
+    }
+
+    return { workspace: ws, role: effectiveRole };
   }
 
   /**
-   * List all discovered tools across MCP servers
+   * List all configured and discovered MCP servers authorized for the user's workspace
    */
-  static async listTools(workspaceId) {
-    try {
-      const validWsId = workspaceId && workspaceId !== "ws_default_01" ? workspaceId : null;
-      let tools = [];
+  static async listServers(workspaceId, userId) {
+    const { workspace } = await this.resolveAuthorizedWorkspace(workspaceId, userId);
 
-      try {
-        tools = await prisma.mCPTool.findMany({
-          where: validWsId ? { server: { workspaceId: validWsId } } : {},
-          include: {
-            server: {
-              select: { name: true, status: true },
-            },
-          },
-          orderBy: { name: "asc" },
-        });
-      } catch (dbErr) {
-        logger.warn(`[MCPService] prisma tools findMany notice: ${dbErr.message}`);
-      }
+    const dbServers = await prisma.mCPServer.findMany({
+      where: { workspaceId: workspace.id },
+      include: {
+        tools: true,
+        _count: {
+          select: { tools: true, toolCalls: true },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    });
 
-      if (!tools || tools.length === 0) {
-        return DEFAULT_MCP_SERVERS.flatMap((s) =>
-          s.tools.map((t) => ({
-            id: t.name,
-            name: t.name,
-            description: t.description,
-            serverName: s.name,
-            parameters: t.schema || {},
-            requiresApproval: false,
-          }))
-        );
-      }
+    if (!dbServers || dbServers.length === 0) {
+      return DEFAULT_MCP_SERVERS;
+    }
 
-      return tools.map((t) => ({
-        id: t.id,
+    const mapped = dbServers.map((s) => ({
+      id: s.id,
+      name: s.name,
+      code: s.name.slice(0, 2).toUpperCase(),
+      status: (s.status || "CONNECTED").toLowerCase(),
+      description: s.description || "Custom MCP server integration.",
+      latency: "24ms",
+      transportUri: s.endpoint,
+      transportType: s.transport === "STREAMABLE_HTTP" ? "Remote HTTP" : s.transport,
+      authToken: s.authType === "NONE" ? "Public" : "Configured",
+      rateLimit: "100 calls / min",
+      toolCount: s._count?.tools || s.tools?.length || 0,
+      tools: s.tools?.map((t) => ({
         name: t.name,
-        description: t.description,
-        serverName: t.server?.name || "Remote MCP",
-        parameters: t.inputSchema || {},
-        requiresApproval: false,
-      }));
-    } catch (error) {
-      logger.error(`[MCPService] listTools error: ${error.message}`);
+        type: "MCP Tool",
+        description: t.description || "Discovered MCP tool",
+        schema: t.inputSchema || { type: "object", properties: {} },
+      })) || [],
+    }));
+
+    // Merge with default providers
+    const existingIds = new Set(mapped.map((m) => m.id.toLowerCase()));
+    return [...mapped, ...DEFAULT_MCP_SERVERS.filter((d) => !existingIds.has(d.id.toLowerCase()))];
+  }
+
+  /**
+   * List all discovered tools across MCP servers authorized for the user's workspace
+   */
+  static async listTools(workspaceId, userId, serverId = null) {
+    const { workspace } = await this.resolveAuthorizedWorkspace(workspaceId, userId);
+
+    const tools = await prisma.mCPTool.findMany({
+      where: {
+        server: { workspaceId: workspace.id },
+        ...(serverId ? { serverId } : {}),
+      },
+      include: {
+        server: {
+          select: { name: true, status: true },
+        },
+      },
+      orderBy: { name: "asc" },
+    });
+
+    if (!tools || tools.length === 0) {
       return DEFAULT_MCP_SERVERS.flatMap((s) =>
         s.tools.map((t) => ({
           id: t.name,
@@ -227,71 +239,89 @@ export class MCPService {
         }))
       );
     }
+
+    return tools.map((t) => ({
+      id: t.id,
+      name: t.name,
+      description: t.description,
+      serverName: t.server?.name || "Remote MCP",
+      parameters: t.inputSchema || {},
+      requiresApproval: false,
+    }));
   }
 
   /**
-   * Execute an MCP tool via AI Engine
+   * Execute an MCP tool via AI Engine with strict workspace, role, and run ownership checks
    */
   static async executeTool({ toolName, arguments: args, parameters, runId, userId, workspaceId }) {
-    try {
-      const toolArguments = args || parameters || {};
-      return await AIEngineClient.post("/api/v1/mcp/invoke", {
-        tool_name: toolName,
-        arguments: toolArguments,
-        run_id: runId || null,
-        user_id: userId || null,
-        workspace_id: workspaceId || null,
-      });
-    } catch (error) {
-      logger.error(`[MCPService] executeTool error: ${error.message}`);
-      throw error;
+    const { workspace, role } = await this.resolveAuthorizedWorkspace(
+      workspaceId,
+      userId,
+      ["OWNER", "ADMIN", "MEMBER"]
+    );
+
+    if (runId) {
+      const { run } = await ResearchService.validateRunAccess(runId, userId);
+      if (run.project?.workspaceId !== workspace.id) {
+        throw new AppError(
+          "Research run does not belong to the authorized workspace",
+          403,
+          "RUN_FORBIDDEN"
+        );
+      }
     }
+
+    const toolArguments = args || parameters || {};
+    return await AIEngineClient.post("/api/v1/mcp/invoke", {
+      tool_name: toolName,
+      arguments: toolArguments,
+      run_id: runId || null,
+      user_id: userId,
+      workspace_id: workspace.id,
+      workspace_role: role,
+    });
   }
 
   /**
-   * List recent tool call execution history
+   * List recent tool call execution history scoped strictly to the authorized workspace
    */
-  static async listToolCalls(workspaceId, { limit = 20, offset = 0 } = {}) {
-    try {
-      const validWsId = workspaceId && workspaceId !== "ws_default_01" ? workspaceId : null;
-      const where = validWsId
-        ? {
-            OR: [
-              { server: { workspaceId: validWsId } },
-              { run: { project: { workspaceId: validWsId } } },
-            ],
-          }
-        : {};
+  static async listToolCalls(workspaceId, userId, { limit = 20, offset = 0, toolName, status } = {}) {
+    const { workspace } = await this.resolveAuthorizedWorkspace(workspaceId, userId);
 
-      const calls = await prisma.mCPToolCall.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        take: limit,
-        skip: offset,
-        include: {
-          run: {
-            select: { id: true, question: true },
-          },
+    const where = {
+      OR: [
+        { server: { workspaceId: workspace.id } },
+        { run: { project: { workspaceId: workspace.id } } },
+      ],
+      ...(toolName ? { toolName } : {}),
+      ...(status ? { status } : {}),
+    };
+
+    const calls = await prisma.mCPToolCall.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      take: limit,
+      skip: offset,
+      include: {
+        run: {
+          select: { id: true, question: true },
         },
-      });
+      },
+    });
 
-      const total = await prisma.mCPToolCall.count({ where });
+    const total = await prisma.mCPToolCall.count({ where });
 
-      const mappedCalls = calls.map((c) => ({
-        ...c,
-        query: c.run?.question || "",
-      }));
+    const mappedCalls = calls.map((c) => ({
+      ...c,
+      query: c.run?.question || "",
+    }));
 
-      return {
-        calls: mappedCalls,
-        total,
-        page: Math.floor(offset / limit) + 1,
-        limit,
-      };
-    } catch (error) {
-      logger.error(`[MCPService] listToolCalls error: ${error.message}`);
-      return { calls: [], total: 0, page: 1, limit };
-    }
+    return {
+      calls: mappedCalls,
+      total,
+      page: Math.floor(offset / limit) + 1,
+      limit,
+    };
   }
 }
 

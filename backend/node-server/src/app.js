@@ -8,6 +8,8 @@ import tokenRouter from "./auth/tokenRoutes.js";
 import { clearAuthTokenCookies } from "./auth/tokens.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { generalLimiter, authLimiter } from "./middleware/rateLimiter.js";
+import { securityHeaders } from "./middleware/securityHeaders.js";
+import { validateOAuthCallbackURL } from "./utils/security.js";
 
 // Routes
 import healthRouter from "./routes/health.js";
@@ -24,7 +26,22 @@ import analyticsRouter from "./routes/analyticsRoutes.js";
 import mcpRouter from "./routes/mcpRoutes.js";
 
 const app = express();
+app.disable("x-powered-by");
+
+// Configure trust proxy explicitly based on deployment topology (never trust spoofed XFF blindly)
+const rawTrustProxy = process.env.TRUST_PROXY;
+if (rawTrustProxy === "true") {
+  app.set("trust proxy", 1);
+} else if (rawTrustProxy && !Number.isNaN(Number(rawTrustProxy))) {
+  app.set("trust proxy", Number(rawTrustProxy));
+} else {
+  app.set("trust proxy", false);
+}
+
 app.set("json replacer", (_key, value) => (typeof value === "bigint" ? Number(value) : value));
+
+// HTTP Security Headers (Helmet-equivalent baseline protections)
+app.use(securityHeaders());
 
 // CORS configuration
 app.use(
@@ -53,8 +70,25 @@ app.get("/api/auth/oauth/:provider", async (req, res, next) => {
     if (provider !== "google" && provider !== "github") {
       return res.status(400).json({ error: `Unsupported OAuth provider: ${provider}` });
     }
-    const callbackURL = req.query.callbackURL || `${config.FRONTEND_URL}/dashboard`;
-    const errorCallbackURL = req.query.errorCallbackURL || `${config.FRONTEND_URL}/login`;
+    const callbackURL = validateOAuthCallbackURL(
+      req.query.callbackURL,
+      config.FRONTEND_URL,
+      "/dashboard"
+    );
+    const errorCallbackURL = validateOAuthCallbackURL(
+      req.query.errorCallbackURL,
+      config.FRONTEND_URL,
+      "/login"
+    );
+    if (!callbackURL || !errorCallbackURL) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "INVALID_CALLBACK_URL",
+          message: "OAuth callback URL must belong to the trusted frontend origin.",
+        },
+      });
+    }
     const response = await auth.api.signInSocial({
       body: {
         provider,

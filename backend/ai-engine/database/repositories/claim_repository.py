@@ -64,6 +64,116 @@ class ClaimRepository:
                 await cur.execute(query, (status, confidence, explanation, now, claim_id))
                 return cur.rowcount > 0
 
+    async def _resolve_scoped_snapshot_id(
+        self,
+        snapshot_id: Optional[str],
+        run_id: Optional[str],
+        source_url: Optional[str],
+        fallback_quote: str,
+    ) -> str:
+        """Resolves or creates a SourceSnapshot strictly scoped to the run's workspace."""
+        from database.repositories.source_repository import source_repository
+
+        if snapshot_id:
+            if run_id:
+                async with db.get_connection() as conn:
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(
+                            """
+                            SELECT sn.id
+                            FROM "SourceSnapshot" sn
+                            JOIN "ResearchSource" s ON sn."sourceId" = s.id
+                            JOIN "ResearchRun" rr ON rr.id = %s
+                            JOIN "ResearchProject" rp ON rr."projectId" = rp.id
+                            WHERE sn.id = %s AND s."workspaceId" = rp."workspaceId"
+                            LIMIT 1
+                            """,
+                            (run_id, snapshot_id),
+                        )
+                        verified = await cur.fetchone()
+                        if not verified:
+                            raise ValueError(
+                                f"Snapshot '{snapshot_id}' does not belong to run '{run_id}' workspace."
+                            )
+            return snapshot_id
+
+        if not run_id:
+            raise ValueError(
+                "create_evidence requires either snapshot_id or run_id for tenant-isolated snapshot resolution."
+            )
+
+        async with db.get_connection() as conn:
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    """
+                    SELECT rp."workspaceId" AS "workspaceId"
+                    FROM "ResearchRun" rr
+                    JOIN "ResearchProject" rp ON rr."projectId" = rp.id
+                    WHERE rr.id = %s
+                    LIMIT 1
+                    """,
+                    (run_id,),
+                )
+                run_row = await cur.fetchone()
+                if not run_row or not run_row.get("workspaceId"):
+                    raise ValueError(
+                        f"Cannot resolve workspace for run '{run_id}' when creating evidence."
+                    )
+                workspace_id = run_row["workspaceId"]
+
+                if source_url:
+                    _, canonical_hash, _ = source_repository.canonicalize_url(source_url)
+                    await cur.execute(
+                        """
+                        SELECT sn.id
+                        FROM "SourceSnapshot" sn
+                        JOIN "ResearchSource" s ON sn."sourceId" = s.id
+                        WHERE s."workspaceId" = %s AND s."canonicalUrlHash" = %s
+                        ORDER BY sn."createdAt" DESC
+                        LIMIT 1
+                        """,
+                        (workspace_id, canonical_hash),
+                    )
+                    url_snap = await cur.fetchone()
+                    if url_snap:
+                        return url_snap["id"]
+
+                await cur.execute(
+                    """
+                    SELECT sn.id
+                    FROM "SourceSnapshot" sn
+                    JOIN "ResearchSource" s ON sn."sourceId" = s.id
+                    JOIN "ResearchRunSource" rns ON rns."sourceId" = s.id
+                    WHERE rns."runId" = %s AND s."workspaceId" = %s
+                    ORDER BY sn."createdAt" DESC
+                    LIMIT 1
+                    """,
+                    (run_id, workspace_id),
+                )
+                run_snap = await cur.fetchone()
+                if run_snap:
+                    return run_snap["id"]
+
+        target_url = (source_url or "").strip() or f"run://{run_id}/extracted-evidence"
+        db_src = await source_repository.get_or_create_source(
+            workspace_id=workspace_id,
+            url=target_url,
+            title=target_url,
+            source_type="WEB" if target_url.startswith(("http://", "https://")) else "DOCUMENT",
+        )
+        new_snap = await source_repository.create_snapshot(
+            source_id=db_src["id"],
+            extracted_text=fallback_quote or target_url,
+            summary="Auto-created run-scoped evidence snapshot",
+        )
+        await source_repository.link_source_to_run(
+            run_id=run_id,
+            source_id=db_src["id"],
+            snapshot_id=new_snap["id"],
+            discovery_method="EVIDENCE_EXTRACTION",
+        )
+        return new_snap["id"]
+
     async def create_evidence(
         self,
         snapshot_id: Optional[str] = None,
@@ -73,20 +183,20 @@ class ClaimRepository:
         run_id: Optional[str] = None,
         content: Optional[str] = None,
         quality_score: Optional[float] = None,
+        source_url: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Creates an Evidence snippet linked to a SourceSnapshot."""
+        """Creates an Evidence snippet linked to a tenant-verified SourceSnapshot."""
         actual_quote = supporting_quote or content or ""
         evidence_id = generate_cuid("evi_")
         now = datetime.now(timezone.utc)
 
-        if not snapshot_id:
-            async with db.get_connection() as conn:
-                async with conn.cursor(row_factory=dict_row) as cur:
-                    await cur.execute('SELECT id FROM "SourceSnapshot" LIMIT 1')
-                    row = await cur.fetchone()
-                    if row:
-                        snapshot_id = row["id"]
+        resolved_snapshot_id = await self._resolve_scoped_snapshot_id(
+            snapshot_id=snapshot_id,
+            run_id=run_id,
+            source_url=source_url,
+            fallback_quote=actual_quote,
+        )
 
         query = """
             INSERT INTO "Evidence" (
@@ -99,7 +209,7 @@ class ClaimRepository:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     query,
-                    (evidence_id, actual_quote, location, confidence, snapshot_id, now),
+                    (evidence_id, actual_quote, location, confidence, resolved_snapshot_id, now),
                 )
                 return await cur.fetchone()
 

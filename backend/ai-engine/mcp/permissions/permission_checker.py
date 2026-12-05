@@ -37,7 +37,14 @@ class PermissionChecker:
     ) -> PermissionDecision:
         """Determines if the tool call is permitted and if human approval is mandatory."""
 
-        # 1. Check database-persisted permissions if tool is registered with server_id
+        # 0. Defense-in-depth workspace RBAC check when workspace_role is explicitly supplied
+        if workspace_role is not None and workspace_role.upper() not in ("OWNER", "ADMIN", "MEMBER"):
+            return PermissionDecision(
+                is_allowed=False,
+                reason=f"Access to tool '{tool_def.name}' is forbidden for workspace role '{workspace_role}'.",
+            )
+
+        # 1. Check database-persisted permissions if tool is registered with server_id & tool_id
         if server_id and tool_id:
             perm = await mcp_repository.check_tool_permission(
                 server_id=server_id,
@@ -45,16 +52,28 @@ class PermissionChecker:
                 user_id=user_id,
                 workspace_role=workspace_role,
             )
-            if not perm.get("isAllowed", True):
+            if perm is not None and perm.get("found", "isAllowed" in perm):
+                if not perm.get("isAllowed", False):
+                    return PermissionDecision(
+                        is_allowed=False,
+                        reason=f"Access to tool '{tool_def.name}' is forbidden for this user/workspace role.",
+                    )
+                if perm.get("requiresApproval", False):
+                    return PermissionDecision(
+                        is_allowed=False,
+                        requires_approval=True,
+                        reason=f"Tool '{tool_def.name}' requires explicit human approval before execution.",
+                    )
+                return PermissionDecision(is_allowed=True)
+
+            # Explicit default-deny for protected / non-read-only tools when no persisted allow rule exists
+            if not getattr(tool_def, "read_only", True) and not getattr(tool_def, "requires_approval", False):
                 return PermissionDecision(
                     is_allowed=False,
-                    reason=f"Access to tool '{tool_def.name}' is forbidden for this user/workspace role.",
-                )
-            if perm.get("requiresApproval", False):
-                return PermissionDecision(
-                    is_allowed=False,
-                    requires_approval=True,
-                    reason=f"Tool '{tool_def.name}' requires explicit human approval before execution.",
+                    reason=(
+                        f"Default-deny policy: restricted tool '{tool_def.name}' requires an explicit "
+                        "MCPToolPermission grant."
+                    ),
                 )
 
         # 2. Check definition-level approval requirement (e.g., intensive crawling)
@@ -63,6 +82,16 @@ class PermissionChecker:
                 is_allowed=False,
                 requires_approval=True,
                 reason=f"Action '{tool_def.name}' is flagged as sensitive and requires human confirmation.",
+            )
+
+        # 3. Default-deny for non-read-only tools without an explicit permission grant
+        if not getattr(tool_def, "read_only", True):
+            return PermissionDecision(
+                is_allowed=False,
+                reason=(
+                    f"Default-deny policy: non-read-only tool '{tool_def.name}' requires an explicit "
+                    "MCPToolPermission grant."
+                ),
             )
 
         return PermissionDecision(is_allowed=True)

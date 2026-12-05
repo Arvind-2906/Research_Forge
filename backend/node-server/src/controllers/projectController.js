@@ -1,5 +1,9 @@
 import { ProjectService } from "../services/projectService.js";
-import { createProjectSchema, updateProjectSchema } from "../validators/projectValidator.js";
+import {
+  createProjectSchema,
+  updateProjectSchema,
+  attachRunsSchema,
+} from "../validators/projectValidator.js";
 
 export class ProjectController {
   static async list(req, res, next) {
@@ -72,6 +76,33 @@ export class ProjectController {
     try {
       const paginated = await ProjectService.getProjectDocuments(req.params.projectId, req.user.id, req.query);
       res.status(200).json({ success: true, ...paginated });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async attachRuns(req, res, next) {
+    try {
+      const validated = attachRunsSchema.parse(req.body);
+      const result = await ProjectService.attachRunsToProject(
+        req.params.projectId,
+        req.user.id,
+        validated.runIds
+      );
+      res.status(200).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async removeRun(req, res, next) {
+    try {
+      const result = await ProjectService.removeRunFromProject(
+        req.params.projectId,
+        req.params.runId,
+        req.user.id
+      );
+      res.status(200).json({ success: true, data: result });
     } catch (error) {
       next(error);
     }

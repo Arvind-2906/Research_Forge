@@ -7,17 +7,22 @@ and citation integrity validation against sources and claims.
 import os
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException, status, Query
+from fastapi import APIRouter, HTTPException, status, Query, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from api.dependencies.auth import verify_internal_service_key
 from utils.logger import logger
 from database.repositories.report_repository import report_repository
 from database.repositories.claim_repository import claim_repository
 from database.repositories.source_repository import source_repository
 from services.report_export_service import report_export_service
 
-router = APIRouter(prefix="/api/v1/reports", tags=["Reports & Exports"])
+router = APIRouter(
+    prefix="/api/v1/reports",
+    tags=["Reports & Exports"],
+    dependencies=[Depends(verify_internal_service_key)],
+)
 
 
 class ExportRequest(BaseModel):
@@ -55,25 +60,26 @@ async def export_report(req: ExportRequest):
     file_name = None
 
     try:
+        safe_report_id = report_export_service.sanitize_filename(req.report_id, "report")
         if fmt == "MARKDOWN":
             md_content = report_export_service.export_markdown(report, citations)
-            file_name = f"{req.report_id}.md"
-            out_file = report_export_service.export_dir / file_name
+            file_name = f"{safe_report_id}.md"
+            out_file = report_export_service.build_contained_path(safe_report_id, "md", filename=file_name)
             with open(out_file, "w", encoding="utf-8") as f:
                 f.write(md_content)
             file_path = str(out_file)
             file_size = os.path.getsize(file_path)
 
         elif fmt == "DOCX":
-            file_name = f"{req.report_id}.docx"
+            file_name = f"{safe_report_id}.docx"
             file_path, file_size = report_export_service.export_docx(report, citations, filename=file_name)
 
         elif fmt == "PDF":
-            file_name = f"{req.report_id}.pdf"
+            file_name = f"{safe_report_id}.pdf"
             file_path, file_size = report_export_service.export_pdf(report, citations, filename=file_name)
 
         elif fmt == "HTML":
-            file_name = f"{req.report_id}.html"
+            file_name = f"{safe_report_id}.html"
             file_path, file_size = report_export_service.export_html(report, citations, filename=file_name)
 
         export_record = await report_repository.create_export(
@@ -98,7 +104,7 @@ async def export_report(req: ExportRequest):
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Export generation failed: {e}",
+            detail="Export generation failed due to an internal error.",
         )
 
 
@@ -112,8 +118,22 @@ async def download_export(export_id: str):
             detail=f"Export record '{export_id}' not found.",
         )
 
-    file_path = export_rec.get("storageKey")
-    if not file_path or not os.path.exists(file_path):
+    raw_storage_key = export_rec.get("storageKey")
+    if not raw_storage_key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Export file not found on disk.",
+        )
+
+    try:
+        resolved_path = report_export_service.verify_contained_storage_path(str(raw_storage_key))
+    except PermissionError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid export storage path.",
+        )
+
+    if not resolved_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Export file not found on disk.",
@@ -127,12 +147,15 @@ async def download_export(export_id: str):
         "HTML": "text/html",
     }
     media_type = media_types.get(fmt, "application/octet-stream")
-    file_name = export_rec.get("fileName") or f"report_export.{fmt.lower()}"
+    ext = "md" if fmt == "MARKDOWN" else str(fmt).lower()
+    safe_file_name = report_export_service.sanitize_filename(
+        export_rec.get("fileName"), f"report_export.{ext}"
+    )
 
     return FileResponse(
-        path=file_path,
+        path=str(resolved_path),
         media_type=media_type,
-        filename=file_name,
+        filename=safe_file_name,
     )
 
 

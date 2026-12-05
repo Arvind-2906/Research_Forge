@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { prisma } from "../services/prisma.js";
+import { logger } from "../utils/logger.js";
 
 const router = Router();
 
@@ -34,11 +35,12 @@ router.get("/ready", async (req, res) => {
     });
   } catch (error) {
     checks.database = "disconnected";
+    logger.error("[Health] Readiness database check failed", { error: error.message });
     return res.status(503).json({
       status: "not_ready",
       service: "node-server",
       checks,
-      error: error.message,
+      error: "Service dependency unavailable",
       timestamp: new Date().toISOString(),
     });
   }

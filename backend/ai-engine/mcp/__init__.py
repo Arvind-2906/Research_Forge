@@ -18,8 +18,13 @@ for _p in _site_packages_mcp:
         __path__.append(_p)
 
 if _site_packages_mcp:
-    _init_file = os.path.join(_site_packages_mcp[0], "__init__.py")
-    if os.path.exists(_init_file):
-        with open(_init_file, "r", encoding="utf-8") as _f:
-            _code = compile(_f.read(), _init_file, "exec")
-            exec(_code, globals())
+    try:
+        from .client.session import ClientSession
+        from .client.session_group import ClientSessionGroup
+        from .client.stdio import StdioServerParameters, stdio_client
+        from .server.session import ServerSession
+        from .server.stdio import stdio_server
+        from .shared.exceptions import McpError
+        from . import types
+    except ImportError:
+        pass

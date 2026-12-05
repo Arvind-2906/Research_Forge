@@ -8,6 +8,8 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 dotenv.config();
 
+const MIN_INTERNAL_SECRET_LENGTH = 32;
+
 const envSchema = z.object({
   PORT: z.coerce.number().default(5000),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -21,15 +23,32 @@ const envSchema = z.object({
   GITHUB_CLIENT_SECRET: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  INTERNAL_SERVICE_SECRET: z.string().default("researchforge-internal-service-secret"),
+  INTERNAL_SERVICE_SECRET: z
+    .string({ required_error: "INTERNAL_SERVICE_SECRET is required" })
+    .min(
+      MIN_INTERNAL_SECRET_LENGTH,
+      `INTERNAL_SERVICE_SECRET must be at least ${MIN_INTERNAL_SECRET_LENGTH} characters`
+    ),
+  INTERNAL_SERVICE_SECRET_NEXT: z
+    .string()
+    .min(
+      MIN_INTERNAL_SECRET_LENGTH,
+      `INTERNAL_SERVICE_SECRET_NEXT must be at least ${MIN_INTERNAL_SECRET_LENGTH} characters when set`
+    )
+    .optional()
+    .or(z.literal("")),
 });
 
-const parsed = envSchema.safeParse(process.env);
+export function validateEnv(rawEnv = process.env) {
+  const parsed = envSchema.safeParse(rawEnv);
 
-if (!parsed.success) {
-  console.error("[Config] Invalid environment configuration:", parsed.error.format());
-  throw new Error("Invalid environment configuration");
+  if (!parsed.success) {
+    console.error("[Config] Invalid environment configuration:", parsed.error.format());
+    throw new Error("Invalid environment configuration");
+  }
+
+  return parsed.data;
 }
 
-export const config = parsed.data;
+export const config = validateEnv(process.env);
 
