@@ -36,13 +36,15 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
         if not queries:
             queries = [state.get("research_query", "")]
 
-    logger.info(f"[GraphNode:WebResearch] Executing search for {len(queries)} queries (run {run_id}, iter {current_iter})")
+    max_queries = int(state.get("max_queries") or 8)
+    logger.info(f"[GraphNode:WebResearch] Executing search for {len(queries)} queries (cap {max_queries}, run {run_id}, iter {current_iter})")
     output = await web_research_agent.run(
         run_id=run_id,
         queries=queries,
         workspace_id=workspace_id,
         user_id=user_id,
         max_results_per_query=5,
+        max_queries=max_queries,
     )
 
     existing_urls = {

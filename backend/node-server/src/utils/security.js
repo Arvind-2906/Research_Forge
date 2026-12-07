@@ -136,6 +136,8 @@ const SENSITIVE_KEYS = new Set([
   "access_token",
   "refresh_token",
   "internal_service_secret",
+  "smtp_pass",
+  "smtp_password",
 ]);
 
 /**

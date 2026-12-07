@@ -134,6 +134,95 @@ class EventRepository:
                     raise
                 await asyncio.sleep(0.05 * (attempt + 1))
 
+    async def create_events_batch(
+        self,
+        run_id: str,
+        events: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Persists multiple ResearchEvents for a run inside a single transaction/round-trip."""
+        if not events:
+            return []
+
+        now = datetime.now(timezone.utc)
+        lock_query = 'SELECT id FROM "ResearchRun" WHERE id = %s FOR UPDATE'
+        base_seq_query = 'SELECT COALESCE(MAX(sequence), 0) AS max_seq FROM "ResearchEvent" WHERE "runId" = %s'
+        insert_query = """
+            INSERT INTO "ResearchEvent" (
+                id, sequence, "eventType", severity, "agentName", message,
+                payload, "eventKey", "runId", "taskId", "agentExecutionId", "createdAt"
+            )
+            SELECT
+                t.id, t.seq, t.event_type, t.severity::"EventSeverity", t.agent_name, t.message,
+                CASE WHEN t.payload_text IS NULL THEN NULL ELSE t.payload_text::jsonb END,
+                t.event_key, %s, t.task_id, t.agent_exec_id, %s
+            FROM UNNEST(
+                %s::text[], %s::int[], %s::text[], %s::text[], %s::text[],
+                %s::text[], %s::text[], %s::text[], %s::text[], %s::text[]
+            ) AS t(id, seq, event_type, severity, agent_name, message, payload_text, event_key, task_id, agent_exec_id)
+            RETURNING id, sequence, "eventType", severity, "agentName", message, payload, "eventKey", "runId", "createdAt"
+        """
+
+        prepared = []
+        for ev in events:
+            sev = str(ev.get("severity") or "INFO").upper()
+            if sev in ("WARN", "WARNING"):
+                sev = "WARNING"
+            elif sev not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+                sev = "INFO"
+            p = ev.get("payload")
+            prepared.append({
+                "id": generate_cuid("evt_"),
+                "event_type": ev.get("event_type", "agent.progress"),
+                "severity": sev,
+                "agent_name": ev.get("agent_name"),
+                "message": ev.get("message"),
+                "payload_text": json.dumps(sanitize_payload(p)) if p is not None else None,
+                "event_key": ev.get("event_key"),
+                "task_id": ev.get("task_id"),
+                "agent_exec_id": ev.get("agent_execution_id"),
+            })
+
+        for attempt in range(3):
+            try:
+                async with db.get_connection() as conn:
+                    async with conn.transaction():
+                        async with conn.cursor(row_factory=dict_row) as cur:
+                            await cur.execute(lock_query, (run_id,))
+                            await cur.execute(base_seq_query, (run_id,))
+                            row = await cur.fetchone()
+                            start_seq = int((row or {}).get("max_seq") or 0) + 1
+                            seqs = [start_seq + i for i in range(len(prepared))]
+
+                            await cur.execute(
+                                insert_query,
+                                (
+                                    run_id,
+                                    now,
+                                    [e["id"] for e in prepared],
+                                    seqs,
+                                    [e["event_type"] for e in prepared],
+                                    [e["severity"] for e in prepared],
+                                    [e["agent_name"] for e in prepared],
+                                    [e["message"] for e in prepared],
+                                    [e["payload_text"] for e in prepared],
+                                    [e["event_key"] for e in prepared],
+                                    [e["task_id"] for e in prepared],
+                                    [e["agent_exec_id"] for e in prepared],
+                                ),
+                            )
+                            inserted = await cur.fetchall()
+                try:
+                    from services.event_bus import event_bus
+                    for ev in inserted:
+                        await event_bus.publish(run_id, dict(ev))
+                except Exception as eb_err:
+                    logger.debug(f"[ResearchEvent] EventBus broadcast notice: {eb_err}")
+                return inserted
+            except Exception:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(0.05 * (attempt + 1))
+
     async def get_events_for_run(
         self,
         run_id: str,

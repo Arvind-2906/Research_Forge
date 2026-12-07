@@ -38,6 +38,7 @@ class ReportGenerationAgent:
         coverage_assessment: Optional[Dict[str, Any]] = None,
         claims: Optional[List[Dict[str, Any]]] = None,
         sources: Optional[List[Dict[str, Any]]] = None,
+        diagrams: Optional[List[Dict[str, Any]]] = None,
     ) -> GeneratedReportResult:
         """Assembles Markdown report and saves it to Neon PostgreSQL."""
         logger.info(f"[ReportGenerationAgent] Generating comprehensive report for run {run_id}")
@@ -98,6 +99,20 @@ class ReportGenerationAgent:
                 md_lines.append("\n**Key Takeaways:**")
                 for kf in key_findings:
                     md_lines.append(f"- {kf}")
+
+        # Add rendered architecture & workflow diagrams (Kroki MCP)
+        if diagrams:
+            md_lines.append("\n---\n## Architecture & Visual Diagrams")
+            for idx, diag in enumerate(diagrams, 1):
+                diag_title = diag.get("title") or f"Architecture Diagram {idx}"
+                diag_caption = (diag.get("caption") or "").strip()
+                data_uri = diag.get("data_uri")
+                if not data_uri:
+                    continue
+                md_lines.append(f"\n### {diag_title}\n")
+                md_lines.append(f"![{diag_title}]({data_uri})")
+                if diag_caption:
+                    md_lines.append(f"\n*{diag_caption}*")
 
         # Add Research Coverage Table
         if evaluations:

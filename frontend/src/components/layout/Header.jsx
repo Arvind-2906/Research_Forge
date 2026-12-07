@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useWorkspace } from "../../context/WorkspaceContext";
 import { useAuth } from "../../context/AuthContext";
+import { getUserInitials, getSafeUserAvatarUrl, getUserAvatarColor } from "../../lib/userDisplay";
 
 export default function Header() {
   const router = useRouter();
@@ -13,6 +14,15 @@ export default function Header() {
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.image]);
+
+  const initials = getUserInitials(user);
+  const avatarUrl = !avatarFailed ? getSafeUserAvatarUrl(user) : null;
+  const avatarColor = getUserAvatarColor(user);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -110,19 +120,32 @@ export default function Header() {
         <div className="relative">
           <button
             onClick={() => setShowUserMenu(!showUserMenu)}
-            className="w-8 h-8 rounded-full bg-neutral-900 flex items-center justify-center text-white text-xs font-semibold focus:outline-none ring-2 ring-transparent hover:ring-neutral-200 transition-all"
+            style={avatarUrl ? undefined : { backgroundColor: avatarColor }}
+            className="w-8 h-8 rounded-full overflow-hidden flex items-center justify-center text-white text-xs font-semibold focus:outline-none ring-2 ring-transparent hover:ring-neutral-200 transition-all"
+            title={user?.name || user?.email || "Account"}
           >
-            {user?.initials || "DR"}
+            {avatarUrl ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={avatarUrl}
+                alt={user?.name || "User avatar"}
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              initials
+            )}
           </button>
 
           {showUserMenu && (
             <div className="absolute right-0 top-10 w-48 bg-white border border-neutral-200 shadow-xl rounded-xl py-1 z-50">
               <div className="px-3 py-2 border-b border-neutral-100">
                 <span className="text-xs font-semibold text-neutral-900 block truncate">
-                  {user?.name || "Dr. David Ross"}
+                  {user?.name || "Researcher"}
                 </span>
                 <span className="text-[11px] text-neutral-500 block truncate">
-                  {user?.email || "david.ross@researchforge.ai"}
+                  {user?.email || ""}
                 </span>
               </div>
               <Link

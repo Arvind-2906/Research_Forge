@@ -5,13 +5,13 @@ LangGraph node functions for Report Generation and Quality Review agents.
 
 from typing import Dict, Any, List
 from graph.state.state import ResearchState
-from agents.reporting import report_generation_agent, quality_review_agent
+from agents.reporting import report_generation_agent, quality_review_agent, diagram_generation_agent
 from database.repositories import run_repository
 from utils.logger import logger
 
 
 async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
-    """LangGraph node: Assembles the final Markdown research report and saves to DB."""
+    """LangGraph node: Generates diagrams (via Kroki MCP) and compiles the final Markdown report."""
     run_id = state.get("run_id", "default_run")
     query = state.get("research_query", "")
     spec = state.get("research_specification", {})
@@ -21,6 +21,23 @@ async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
     coverage_assessment = state.get("coverage_assessment", {})
     claims = state.get("claims", [])
     sources = state.get("extracted_sources", []) or state.get("discovered_sources", [])
+    workspace_id = state.get("workspace_id")
+    user_id = state.get("user_id")
+
+    raw_max_diag = state.get("max_diagrams")
+    max_diagrams = int(raw_max_diag) if raw_max_diag is not None else 2
+    diagrams = []
+    try:
+        diagrams = await diagram_generation_agent.run(
+            run_id=run_id,
+            research_query=query,
+            synthesis=synthesis,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            max_diagrams=max_diagrams,
+        )
+    except Exception as diag_err:
+        logger.warning(f"[GraphNode:ReportGeneration] Diagram step skipped for run {run_id}: {diag_err}")
 
     logger.info(f"[GraphNode:ReportGeneration] Compiling final report for run {run_id}")
     report_result = await report_generation_agent.run(
@@ -33,6 +50,7 @@ async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
         coverage_assessment=coverage_assessment,
         claims=claims,
         sources=sources,
+        diagrams=diagrams,
     )
 
     return {

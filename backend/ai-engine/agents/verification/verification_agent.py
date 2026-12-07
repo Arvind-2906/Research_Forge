@@ -90,6 +90,7 @@ Guidelines:
         verified = 0
         contradicted = 0
         unverifiable = 0
+        updates = []
 
         for v in result.parsed.verifications:
             if v.status == "VERIFIED":
@@ -98,17 +99,24 @@ Guidelines:
                 contradicted += 1
             elif v.status == "UNVERIFIABLE":
                 unverifiable += 1
+            updates.append((v.claim_id, v.status, v.confidence, v.explanation))
 
-            # Update database status
+        # Batch-update claim statuses in a single DB transaction
+        if updates:
             try:
-                await claim_repository.update_claim_status(
-                    claim_id=v.claim_id,
-                    status=v.status,
-                    confidence=v.confidence,
-                    explanation=v.explanation,
-                )
+                await claim_repository.bulk_update_claim_statuses(updates)
             except Exception as e:
-                logger.warning(f"[VerificationAgent] Failed to update claim {v.claim_id}: {e}")
+                logger.warning(f"[VerificationAgent] Batch claim status update failed, falling back: {e}")
+                for cid, st, conf, exp in updates:
+                    try:
+                        await claim_repository.update_claim_status(
+                            claim_id=cid,
+                            status=st,
+                            confidence=conf,
+                            explanation=exp,
+                        )
+                    except Exception as inner_err:
+                        logger.warning(f"[VerificationAgent] Failed to update claim {cid}: {inner_err}")
 
         await event_repository.create_event(
             run_id=run_id,

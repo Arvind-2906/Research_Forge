@@ -95,6 +95,10 @@ class ResearchState(TypedDict, total=False):
     # Control loops and budget limits
     research_iterations: Annotated[int, take_last]
     max_iterations: int
+    research_depth: str
+    max_queries: int
+    max_extract: int
+    max_diagrams: int
     needs_follow_up: Annotated[bool, take_last]
     is_paused: bool
     is_cancelled: bool

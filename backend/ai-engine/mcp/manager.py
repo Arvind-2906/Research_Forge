@@ -4,6 +4,7 @@ Coordinates MCP provider connections, tool discovery, permission enforcement,
 tool execution logging, and health monitoring.
 """
 
+import asyncio
 import time
 from typing import Dict, List, Optional, Any
 
@@ -20,6 +21,7 @@ from mcp.clients.tavily_client import TavilyMCPClient
 from mcp.clients.exa_client import ExaMCPClient
 from mcp.clients.firecrawl_client import FirecrawlMCPClient
 from mcp.clients.github_client import GitHubMCPClient
+from mcp.clients.kroki_client import KrokiMCPClient
 from mcp.registry.tool_registry import tool_registry
 from mcp.routing.router import mcp_router, RoutingError
 from mcp.permissions.permission_checker import permission_checker
@@ -53,6 +55,7 @@ class MCPManager:
         self.register_client(ExaMCPClient())
         self.register_client(FirecrawlMCPClient())
         self.register_client(GitHubMCPClient())
+        self.register_client(KrokiMCPClient())
 
         # Connect and discover tools for each registered provider
         for client in self._clients.values():
@@ -132,21 +135,37 @@ class MCPManager:
         resolved_ws = workspace_id
 
         try:
-            if resolved_ws or (user_id and run_id):
-                ws_ctx = await mcp_repository.resolve_workspace_context(
-                    run_id=run_id,
-                    user_id=user_id,
-                    workspace_id=resolved_ws,
+            if resolved_ws and (user_id and run_id):
+                ws_ctx, tool_rec = await asyncio.gather(
+                    mcp_repository.resolve_workspace_context(
+                        run_id=run_id,
+                        user_id=user_id,
+                        workspace_id=resolved_ws,
+                    ),
+                    mcp_repository.resolve_tool_record(
+                        tool_name=tool_name,
+                        workspace_id=resolved_ws,
+                    ),
                 )
                 resolved_ws = ws_ctx.get("workspace_id") or resolved_ws
-                # Prefer authoritative DB-resolved role over caller-provided hint
                 if ws_ctx.get("workspace_role"):
                     trusted_role = ws_ctx["workspace_role"]
+            else:
+                if resolved_ws or (user_id and run_id):
+                    ws_ctx = await mcp_repository.resolve_workspace_context(
+                        run_id=run_id,
+                        user_id=user_id,
+                        workspace_id=resolved_ws,
+                    )
+                    resolved_ws = ws_ctx.get("workspace_id") or resolved_ws
+                    # Prefer authoritative DB-resolved role over caller-provided hint
+                    if ws_ctx.get("workspace_role"):
+                        trusted_role = ws_ctx["workspace_role"]
 
-            tool_rec = await mcp_repository.resolve_tool_record(
-                tool_name=tool_name,
-                workspace_id=resolved_ws,
-            )
+                tool_rec = await mcp_repository.resolve_tool_record(
+                    tool_name=tool_name,
+                    workspace_id=resolved_ws,
+                )
             if tool_rec:
                 server_id = tool_rec.get("serverId")
                 tool_id = tool_rec.get("toolId")
@@ -222,41 +241,44 @@ class MCPManager:
         )
         call_id = tool_call["id"]
 
-        # 5. Emit mcp.tool_started event
-        await event_repository.create_event(
-            run_id=run_id,
-            event_type="mcp.tool_started",
-            message=f"Starting tool '{tool_name}' execution via provider '{tool_def.provider}'",
-            agent_name="MCPManager",
-            payload={"tool_name": tool_name, "provider": tool_def.provider, "call_id": call_id},
-        )
-
-        # 6. Execute tool via client
+        # 5 & 6. Emit mcp.tool_started concurrently with executing the tool
         start_time = time.perf_counter()
-        result = await client.call_tool(tool_name, arguments)
+        async def _emit_started():
+            await event_repository.create_event(
+                run_id=run_id,
+                event_type="mcp.tool_started",
+                message=f"Starting tool '{tool_name}' execution via provider '{tool_def.provider}'",
+                agent_name="MCPManager",
+                payload={"tool_name": tool_name, "provider": tool_def.provider, "call_id": call_id},
+            )
+
+        async def _exec_tool():
+            return await client.call_tool(tool_name, arguments)
+
+        _, result = await asyncio.gather(_emit_started(), _exec_tool())
         duration_ms = int((time.perf_counter() - start_time) * 1000)
 
-        # 7. Update tool call record with bounded output
+        # 7 & 8. Update tool call record and emit completion event concurrently
         status_str = "SUCCESS" if result.success else "FAILED"
         bounded_data = truncate_tool_output(result.data) if result.success else None
         result_payload = {"data": bounded_data, "sources": result.source_urls} if result.success else None
-        await mcp_repository.complete_tool_call(
-            call_id=call_id,
-            status=status_str,
-            result=result_payload,
-            error_message=result.error,
-            duration_ms=duration_ms,
-        )
-
-        # 8. Emit mcp.tool_completed or mcp.tool_failed research event
         event_type = "mcp.tool_completed" if result.success else "mcp.tool_failed"
-        await event_repository.create_event(
-            run_id=run_id,
-            event_type=event_type,
-            message=f"Tool '{tool_name}' finished ({status_str}) in {duration_ms}ms",
-            agent_name="MCPManager",
-            severity="INFO" if result.success else "WARN",
-            payload={"tool_name": tool_name, "status": status_str, "duration_ms": duration_ms, "sources_count": len(result.source_urls)},
+        await asyncio.gather(
+            mcp_repository.complete_tool_call(
+                call_id=call_id,
+                status=status_str,
+                result=result_payload,
+                error_message=result.error,
+                duration_ms=duration_ms,
+            ),
+            event_repository.create_event(
+                run_id=run_id,
+                event_type=event_type,
+                message=f"Tool '{tool_name}' finished ({status_str}) in {duration_ms}ms",
+                agent_name="MCPManager",
+                severity="INFO" if result.success else "WARN",
+                payload={"tool_name": tool_name, "status": status_str, "duration_ms": duration_ms, "sources_count": len(result.source_urls)},
+            ),
         )
 
         return MCPCallResponse(

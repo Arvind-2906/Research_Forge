@@ -42,8 +42,8 @@ class DatabaseConnection:
         self._loop = current_loop
         self.pool = AsyncConnectionPool(
             conninfo=self.database_url,
-            min_size=1,
-            max_size=10,
+            min_size=2,
+            max_size=20,
             timeout=30.0,
             open=False,
         )

@@ -28,6 +28,8 @@ class MCPRouter:
         "crawl_website": ["firecrawl_crawl"],
         "search_repositories": ["github_search_repositories"],
         "get_repository": ["github_get_repository"],
+        "generate_diagram": ["kroki_render_diagram"],
+        "render_architecture": ["kroki_render_diagram"],
     }
 
     def resolve_tool_for_capability(self, capability: str) -> Optional[MCPToolDefinition]:

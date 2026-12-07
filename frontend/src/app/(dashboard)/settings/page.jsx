@@ -169,7 +169,11 @@ export default function SettingsPage() {
       }
       setInviteEmail("");
       setInviteRole("MEMBER");
-      setMembersSuccess(`Added ${trimmedEmail} as ${inviteRole}.`);
+      if (created?.emailNotification?.sent) {
+        setMembersSuccess(`Added ${trimmedEmail} as ${inviteRole} and sent email notification.`);
+      } else {
+        setMembersSuccess(`Added ${trimmedEmail} as ${inviteRole}.`);
+      }
       setTimeout(() => setMembersSuccess(""), 3500);
     } catch (err) {
       setMembersError(err?.message || "Failed to add member to workspace.");
@@ -526,7 +530,7 @@ export default function SettingsPage() {
                 >
                   <div className="flex-1 flex flex-col gap-1.5">
                     <label className="text-[11px] font-mono-meta text-neutral-600 uppercase">
-                      User Email Address
+                      Registered User Email Address
                     </label>
                     <input
                       type="email"

@@ -37,6 +37,13 @@ const envSchema = z.object({
     )
     .optional()
     .or(z.literal("")),
+  SMTP_ENABLED: z.string().optional(),
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z.string().optional(),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  SMTP_FROM: z.string().optional(),
 });
 
 export function validateEnv(rawEnv = process.env) {

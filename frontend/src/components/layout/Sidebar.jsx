@@ -1,13 +1,31 @@
 "use client";
 
-import React from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "../../context/AuthContext";
+import { useWorkspace } from "../../context/WorkspaceContext";
+import {
+  getUserInitials,
+  getSafeUserAvatarUrl,
+  getUserAvatarColor,
+  formatUserRoleLabel,
+} from "../../lib/userDisplay";
 
 export default function Sidebar() {
   const pathname = usePathname();
   const { user, logout } = useAuth();
+  const { currentWorkspace } = useWorkspace();
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.image]);
+
+  const initials = getUserInitials(user);
+  const avatarUrl = !avatarFailed ? getSafeUserAvatarUrl(user) : null;
+  const avatarColor = getUserAvatarColor(user);
+  const roleLabel = formatUserRoleLabel(user, currentWorkspace);
 
   const workspaceNavItems = [
     { label: "Overview", href: "/dashboard", icon: "dashboard" },
@@ -137,15 +155,29 @@ export default function Sidebar() {
         {/* User Profile & Sign Out Card */}
         <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] px-1">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-md bg-white/10 flex items-center justify-center text-white font-mono-code text-[11px] font-bold">
-              {user?.initials || "DR"}
+            <div
+              style={avatarUrl ? undefined : { backgroundColor: avatarColor }}
+              className="w-7 h-7 rounded-md overflow-hidden flex items-center justify-center text-white font-mono-code text-[11px] font-bold shrink-0"
+            >
+              {avatarUrl ? (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={avatarUrl}
+                  alt={user?.name || "User avatar"}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                initials
+              )}
             </div>
             <div className="flex flex-col min-w-0">
               <span className="text-xs text-white font-medium truncate">
-                {user?.name || "Dr. David Ross"}
+                {user?.name || "Researcher"}
               </span>
               <span className="text-[10px] text-neutral-400 truncate">
-                {user?.role || "Principal Lead"}
+                {roleLabel}
               </span>
             </div>
           </div>

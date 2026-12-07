@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
 
+    # Diagram Rendering (Kroki Public Hosted API - No Docker Required)
+    KROKI_ENABLED: bool = True
+    KROKI_BASE_URL: str = "https://kroki.io"
+
     @property
     def hf_api_token(self) -> str:
         return self.HF_TOKEN or self.HUGGINGFACE_API_KEY

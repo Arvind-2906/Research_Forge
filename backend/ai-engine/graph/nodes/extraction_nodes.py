@@ -39,16 +39,17 @@ async def source_extraction_node(state: ResearchState) -> Dict[str, Any]:
             "active_agents": ["SourceExtractionAgent"],
         }
 
+    max_extract = int(state.get("max_extract") or 8)
     logger.info(
         f"[GraphNode:SourceExtraction] Extracting content for {len(sources_to_extract)} new sources "
-        f"(skipping {len(already_extracted_urls)} already extracted, run {run_id})"
+        f"(cap {max_extract}, skipping {len(already_extracted_urls)} already extracted, run {run_id})"
     )
     output = await source_extraction_agent.run(
         run_id=run_id,
         sources=sources_to_extract,
         workspace_id=workspace_id,
         user_id=user_id,
-        max_extract=8,
+        max_extract=max_extract,
     )
 
     extracted_sources = [s.model_dump() for s in output.extracted_sources]

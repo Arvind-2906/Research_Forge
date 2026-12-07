@@ -4,6 +4,7 @@ Extracts verifiable claims and supporting evidence excerpts from source texts,
 linking them directly to snapshots and source provenance in Neon PostgreSQL.
 """
 
+import asyncio
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 
@@ -93,69 +94,71 @@ Extraction Instructions:
             temperature=0.1,
         )
 
-        extracted_results: List[ExtractedEvidenceResult] = []
-
-        # Persist in Neon PostgreSQL via claim_repository
-        for idx, item in enumerate(result.parsed.items, start=1):
+        valid_items = []
+        for item in result.parsed.items:
             normalized_url = (item.source_url or "").strip()
             if allowed_urls and normalized_url not in allowed_urls:
                 logger.warning(
                     f"[EvidenceExtractionAgent] Rejected extracted item with fabricated/unmatched source_url '{normalized_url}' for run {run_id}"
                 )
                 continue
+            valid_items.append((item, normalized_url))
+
+        snapshot_by_url = {
+            str(s.get("url") or "").strip(): s.get("snapshot_id")
+            for s in sources
+            if s.get("url") and s.get("snapshot_id")
+        }
+        sem = asyncio.Semaphore(5)
+
+        async def _persist_claim_and_evidence(item, normalized_url: str) -> ExtractedEvidenceResult:
             claim_id = generate_cuid("clm_")
             evidence_id = generate_cuid("evi_")
+            snapshot_id = snapshot_by_url.get(normalized_url) or snapshot_by_url.get(item.source_url)
 
-            # Try persisting in Neon PostgreSQL, but never let DB errors drop extracted claims!
-            try:
-                # 1. Create claim
-                claim = await claim_repository.create_claim(
-                    run_id=run_id,
-                    claim=item.claim_text,
-                    confidence=item.confidence,
-                    status="PENDING",
-                )
-                if claim and claim.get("id"):
-                    claim_id = claim["id"]
+            async with sem:
+                try:
+                    claim, evidence = await asyncio.gather(
+                        claim_repository.create_claim(
+                            run_id=run_id,
+                            claim=item.claim_text,
+                            confidence=item.confidence,
+                            status="PENDING",
+                        ),
+                        claim_repository.create_evidence(
+                            snapshot_id=snapshot_id,
+                            supporting_quote=item.quote,
+                            confidence=item.confidence,
+                            run_id=run_id,
+                            source_url=normalized_url,
+                        ),
+                    )
+                    if claim and claim.get("id"):
+                        claim_id = claim["id"]
+                    if evidence and evidence.get("id"):
+                        evidence_id = evidence["id"]
 
-                # 2. Find snapshot_id if available from sources
-                snapshot_id = None
-                for s in sources:
-                    if s.get("url") == item.source_url:
-                        snapshot_id = s.get("snapshot_id")
-                        break
+                    await claim_repository.link_claim_evidence(
+                        claim_id=claim_id,
+                        evidence_id=evidence_id,
+                        relationship="SUPPORTS",
+                        confidence=item.confidence,
+                    )
+                except Exception as e:
+                    logger.warning(f"[EvidenceExtractionAgent] Error persisting claim/evidence to DB: {e}")
 
-                # 3. Create evidence record
-                evidence = await claim_repository.create_evidence(
-                    snapshot_id=snapshot_id,
-                    supporting_quote=item.quote,
-                    confidence=item.confidence,
-                    run_id=run_id,
-                    source_url=normalized_url,
-                )
-                if evidence and evidence.get("id"):
-                    evidence_id = evidence["id"]
-
-                # 4. Link claim and evidence
-                await claim_repository.link_claim_evidence(
-                    claim_id=claim_id,
-                    evidence_id=evidence_id,
-                    relationship="SUPPORTS",
-                    confidence=item.confidence,
-                )
-            except Exception as e:
-                logger.warning(f"[EvidenceExtractionAgent] Error persisting claim/evidence to DB: {e}")
-
-            extracted_results.append(
-                ExtractedEvidenceResult(
-                    claim_id=claim_id,
-                    evidence_id=evidence_id,
-                    claim_text=item.claim_text,
-                    quote=item.quote,
-                    source_url=item.source_url,
-                    confidence=item.confidence,
-                )
+            return ExtractedEvidenceResult(
+                claim_id=claim_id,
+                evidence_id=evidence_id,
+                claim_text=item.claim_text,
+                quote=item.quote,
+                source_url=item.source_url,
+                confidence=item.confidence,
             )
+
+        extracted_results = list(
+            await asyncio.gather(*[_persist_claim_and_evidence(it, u) for it, u in valid_items])
+        )
 
         await event_repository.create_event(
             run_id=run_id,

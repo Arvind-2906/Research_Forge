@@ -8,6 +8,19 @@ import { researchService } from "../../../../services/researchService";
 import { formatResearchTimestamp } from "../../../../lib/utils/dateFormat";
 import { sanitizeMarkdownUrl } from "../../../../lib/urlSecurity";
 
+function sanitizeDiagramImageSrc(rawSrc) {
+  if (!rawSrc || typeof rawSrc !== "string") return null;
+  const trimmed = rawSrc.trim();
+  if (/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return trimmed.replace(/\s+/g, "");
+  }
+  const safeUrl = sanitizeMarkdownUrl(trimmed);
+  if (safeUrl && safeUrl !== "#" && (safeUrl.startsWith("https://") || safeUrl.startsWith("http://"))) {
+    return safeUrl;
+  }
+  return null;
+}
+
 // Helper component to parse and render Markdown content cleanly
 function MarkdownRenderer({ content, citations, onSelectCitation }) {
   if (!content) return null;
@@ -18,6 +31,7 @@ function MarkdownRenderer({ content, citations, onSelectCitation }) {
   let currentTable = null;
   let currentList = null;
   let currentParagraph = [];
+  let currentCodeBlock = null;
 
   const flushParagraph = () => {
     if (currentParagraph.length > 0) {
@@ -43,6 +57,46 @@ function MarkdownRenderer({ content, citations, onSelectCitation }) {
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const line = rawLine.trim();
+
+    // Fenced code blocks
+    if (line.startsWith("```")) {
+      flushParagraph();
+      flushList();
+      flushTable();
+      if (currentCodeBlock) {
+        blocks.push(currentCodeBlock);
+        currentCodeBlock = null;
+      } else {
+        currentCodeBlock = {
+          type: "code",
+          lang: line.slice(3).trim() || "text",
+          lines: [],
+        };
+      }
+      continue;
+    }
+
+    if (currentCodeBlock) {
+      currentCodeBlock.lines.push(rawLine);
+      continue;
+    }
+
+    // Standalone Markdown image ![alt](src)
+    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+    if (imgMatch) {
+      const safeSrc = sanitizeDiagramImageSrc(imgMatch[2]);
+      if (safeSrc) {
+        flushParagraph();
+        flushList();
+        flushTable();
+        blocks.push({
+          type: "image",
+          alt: imgMatch[1].trim() || "Architecture diagram",
+          src: safeSrc,
+        });
+        continue;
+      }
+    }
 
     // Horizontal rule
     if (line === "---" || line === "***") {
@@ -141,6 +195,10 @@ function MarkdownRenderer({ content, citations, onSelectCitation }) {
   flushParagraph();
   flushList();
   flushTable();
+  if (currentCodeBlock) {
+    blocks.push(currentCodeBlock);
+    currentCodeBlock = null;
+  }
 
   // Helper to parse inline styles: bold, italic, code, links, citations
   const renderFormattedText = (text) => {
@@ -248,6 +306,38 @@ function MarkdownRenderer({ content, citations, onSelectCitation }) {
         }
         if (block.type === "divider") {
           return <hr key={idx} className="border-t border-neutral-200/60 my-6" />;
+        }
+        if (block.type === "image") {
+          return (
+            <figure
+              key={idx}
+              className="my-6 rounded-xl border border-neutral-200/90 bg-white p-4 shadow-2xs overflow-x-auto"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={block.src}
+                alt={block.alt}
+                className="max-w-full h-auto mx-auto rounded-lg"
+              />
+              {block.alt && (
+                <figcaption className="mt-2.5 text-center text-xs font-mono text-neutral-500">
+                  {block.alt}
+                </figcaption>
+              )}
+            </figure>
+          );
+        }
+        if (block.type === "code") {
+          return (
+            <div key={idx} className="my-4 rounded-xl border border-neutral-200 bg-neutral-950 text-neutral-100 overflow-x-auto">
+              <div className="px-3.5 py-1.5 border-b border-neutral-800 text-[10px] font-mono uppercase tracking-wider text-neutral-400">
+                {block.lang}
+              </div>
+              <pre className="p-4 text-xs font-mono leading-relaxed whitespace-pre">
+                <code>{block.lines.join("\n")}</code>
+              </pre>
+            </div>
+          );
         }
         if (block.type === "blockquote") {
           return (

@@ -64,6 +64,32 @@ class ClaimRepository:
                 await cur.execute(query, (status, confidence, explanation, now, claim_id))
                 return cur.rowcount > 0
 
+    async def bulk_update_claim_statuses(
+        self,
+        updates: List[tuple[str, str, Optional[float], Optional[str]]],
+    ) -> int:
+        """Batch-updates claim verification statuses inside a single DB connection/transaction."""
+        if not updates:
+            return 0
+        now = datetime.now(timezone.utc)
+        query = """
+            UPDATE "ResearchClaim"
+            SET status = %s::"VerificationStatus",
+                confidence = COALESCE(%s, confidence),
+                explanation = COALESCE(%s, explanation),
+                "updatedAt" = %s
+            WHERE id = %s
+        """
+        params = [
+            (status, confidence, explanation, now, claim_id)
+            for claim_id, status, confidence, explanation in updates
+        ]
+        async with db.get_connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.executemany(query, params)
+        return len(updates)
+
     async def _resolve_scoped_snapshot_id(
         self,
         snapshot_id: Optional[str],

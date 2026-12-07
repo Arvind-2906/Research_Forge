@@ -126,6 +126,38 @@ export default function McpIntegrationsPage() {
         },
       ],
     },
+    {
+      id: "kroki",
+      name: "Kroki Diagram MCP",
+      code: "KR",
+      status: "connected",
+      description: "Renders Mermaid, D2, PlantUML, C4, Graphviz, and BlockDiag architecture diagrams via kroki.io.",
+      latency: "120ms",
+      transportUri: "https://kroki.io",
+      transportType: "Public HTTP",
+      authToken: "No Key Required (Free Public API)",
+      rateLimit: "Fair-use",
+      tools: [
+        {
+          name: "kroki_render_diagram",
+          type: "Diagram Renderer",
+          description: "Converts Mermaid, D2, or PlantUML architecture markup into validated PNG/SVG images.",
+          schema: {
+            type: "object",
+            required: ["diagram_source"],
+            properties: {
+              diagram_type: {
+                type: "string",
+                enum: ["mermaid", "d2", "plantuml", "c4plantuml", "graphviz", "blockdiag"],
+                default: "mermaid",
+              },
+              diagram_source: { type: "string" },
+              output_format: { type: "string", enum: ["png", "svg"], default: "png" },
+            },
+          },
+        },
+      ],
+    },
   ];
 
   useEffect(() => {

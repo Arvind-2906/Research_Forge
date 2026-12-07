@@ -2,6 +2,21 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { prisma } from "../services/prisma.js";
 import { config } from "../config/index.js";
+import { emailService } from "../services/emailService.js";
+import { logger } from "../utils/logger.js";
+
+export async function handleUserRegisteredHook(user) {
+  if (!user?.email) return { sent: false, skipped: true };
+  try {
+    return await emailService.sendRegistrationWelcomeEmail({
+      email: user.email,
+      name: user.name,
+    });
+  } catch (err) {
+    logger.warn(`[Auth] Registration welcome email failed for user=${user?.id}: ${err.message}`);
+    return { sent: false, skipped: false, error: err.message };
+  }
+}
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, {
@@ -30,6 +45,15 @@ export const auth = betterAuth({
       enabled: true,
     },
   },
+  databaseHooks: {
+    user: {
+      create: {
+        after: async (user) => {
+          void handleUserRegisteredHook(user);
+        },
+      },
+    },
+  },
   advanced: {
     defaultCookieAttributes: {
       sameSite: "lax",
@@ -48,4 +72,3 @@ export const auth = betterAuth({
     },
   },
 });
-

@@ -1,5 +1,6 @@
 import { prisma } from "./prisma.js";
 import { AppError } from "../middleware/errorHandler.js";
+import { emailService } from "./emailService.js";
 
 export class WorkspaceService {
   /**
@@ -317,20 +318,38 @@ export class WorkspaceService {
     }
 
     let targetUserId = memberData.userId;
+    let targetUser = null;
 
-    if (!targetUserId && memberData.email) {
+    if (memberData.email) {
       const normalizedEmail = memberData.email.trim().toLowerCase();
-      const user = await prisma.user.findUnique({
-        where: { email: normalizedEmail },
+      targetUser = await prisma.user.findFirst({
+        where: {
+          email: { equals: normalizedEmail, mode: "insensitive" },
+        },
+        select: { id: true, name: true, email: true },
       });
-      if (!user) {
+      if (!targetUser) {
         throw new AppError(
-          `No registered user found with email: ${memberData.email}`,
+          `Only registered users can be invited. No registered user found with email: ${memberData.email}`,
           404,
           "USER_NOT_FOUND"
         );
       }
-      targetUserId = user.id;
+      targetUserId = targetUser.id;
+    } else if (targetUserId) {
+      targetUser = await prisma.user.findUnique({
+        where: { id: targetUserId },
+        select: { id: true, name: true, email: true },
+      });
+      if (!targetUser) {
+        throw new AppError(
+          "Only registered users can be invited. Registered user not found.",
+          404,
+          "USER_NOT_FOUND"
+        );
+      }
+    } else {
+      throw new AppError("A registered user email or userId is required", 400, "MISSING_USER_IDENTIFIER");
     }
 
     if (targetUserId === workspace.ownerId) {
@@ -351,6 +370,11 @@ export class WorkspaceService {
       throw new AppError("User is already a member of this workspace", 409, "MEMBER_EXISTS");
     }
 
+    const inviter = await prisma.user.findUnique({
+      where: { id: inviterId },
+      select: { id: true, name: true, email: true },
+    });
+
     const member = await prisma.workspaceMember.create({
       data: {
         workspaceId,
@@ -364,7 +388,20 @@ export class WorkspaceService {
       },
     });
 
-    return member;
+    const emailNotification = await emailService.sendWorkspaceInviteEmail({
+      recipientEmail: member.user?.email || targetUser.email,
+      recipientName: member.user?.name || targetUser.name,
+      workspaceName: workspace.name,
+      workspaceId: workspace.id,
+      role: requestedRole,
+      inviterName: inviter?.name,
+      inviterEmail: inviter?.email,
+    });
+
+    return {
+      ...member,
+      emailNotification,
+    };
   }
 
   /**

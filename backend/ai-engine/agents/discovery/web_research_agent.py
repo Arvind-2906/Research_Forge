@@ -4,6 +4,7 @@ Executes search queries across Tavily and Exa providers, deduplicates URLs,
 extracts source metadata, and persists discovered sources in Neon PostgreSQL.
 """
 
+import asyncio
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 
@@ -38,38 +39,32 @@ class WebResearchAgent:
         workspace_id: Optional[str] = None,
         user_id: Optional[str] = None,
         max_results_per_query: int = 5,
+        max_queries: int = 8,
     ) -> WebResearchOutput:
-        """Executes search queries, deduplicates results, and persists sources."""
-        logger.info(f"[WebResearchAgent] Running discovery with {len(queries)} queries for run {run_id}")
+        """Executes search queries in parallel, deduplicates results, and batch-persists sources."""
+        clean_queries = [q.strip() for q in (queries or []) if q and q.strip()][:max(1, max_queries)]
+        logger.info(f"[WebResearchAgent] Running parallel discovery with {len(clean_queries)} queries for run {run_id}")
         discovered_by_url: Dict[str, DiscoveredSourceItem] = {}
-        executed_queries: List[str] = []
 
         # Make sure MCP manager is ready
         await mcp_manager.initialize()
 
-        for query in queries[:8]:  # Limit to max 8 queries per research cycle to preserve budget
-            query_str = query.strip()
-            if not query_str:
-                continue
+        sem = asyncio.Semaphore(4)
 
-            executed_queries.append(query_str)
-            logger.info(f"[WebResearchAgent] Executing query: '{query_str}'")
+        async def _run_single_query(query_str: str) -> List[Dict[str, Any]]:
+            async with sem:
+                logger.info(f"[WebResearchAgent] Executing query: '{query_str}'")
+                resp = await mcp_manager.invoke_tool(
+                    tool_name="tavily_search",
+                    arguments={"query": query_str, "max_results": max_results_per_query},
+                    run_id=run_id,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                )
+                if resp.status in ("SUCCESS", "COMPLETED") and isinstance(resp.result, dict):
+                    data = resp.result.get("data") if "data" in resp.result else resp.result
+                    return data.get("results", []) if isinstance(data, dict) else []
 
-            # Try Tavily first
-            resp = await mcp_manager.invoke_tool(
-                tool_name="tavily_search",
-                arguments={"query": query_str, "max_results": max_results_per_query},
-                run_id=run_id,
-                user_id=user_id,
-                workspace_id=workspace_id,
-            )
-
-            results = []
-            if resp.status in ("SUCCESS", "COMPLETED") and isinstance(resp.result, dict):
-                data = resp.result.get("data") if "data" in resp.result else resp.result
-                results = data.get("results", []) if isinstance(data, dict) else []
-            elif resp.status not in ("SUCCESS", "COMPLETED"):
-                # Fallback to Exa if Tavily fails or is unavailable
                 logger.warning(f"[WebResearchAgent] Tavily search issue ({resp.error}), falling back to Exa")
                 exa_resp = await mcp_manager.invoke_tool(
                     tool_name="exa_search",
@@ -80,8 +75,11 @@ class WebResearchAgent:
                 )
                 if exa_resp.status in ("SUCCESS", "COMPLETED") and isinstance(exa_resp.result, dict):
                     data = exa_resp.result.get("data") if "data" in exa_resp.result else exa_resp.result
-                    results = data.get("results", []) if isinstance(data, dict) else []
+                    return data.get("results", []) if isinstance(data, dict) else []
+                return []
 
+        per_query_results = await asyncio.gather(*[_run_single_query(q) for q in clean_queries])
+        for results in per_query_results:
             for item in results:
                 url = item.get("url")
                 if not url:
@@ -98,7 +96,7 @@ class WebResearchAgent:
                         provider="tavily" if "score" in item else "exa",
                     )
 
-        # Persist discovered sources in Neon PostgreSQL if workspace_id is provided
+        # Batch-persist discovered sources in Neon PostgreSQL if workspace_id is provided
         sources_list = list(discovered_by_url.values())
         if not workspace_id and run_id:
             try:
@@ -107,37 +105,38 @@ class WebResearchAgent:
             except Exception:
                 pass
 
-        if workspace_id:
-            for s in sources_list:
-                try:
-                    db_src = await source_repository.get_or_create_source(
-                        workspace_id=workspace_id,
-                        url=s.url,
-                        title=s.title,
-                        author=s.author,
-                        source_type="WEB",
-                        metadata={"provider": s.provider, "snippet": s.snippet, "score": s.score},
-                    )
-                    await source_repository.link_run_source(
-                        run_id=run_id,
-                        source_id=db_src["id"],
-                        discovery_method="WEB_SEARCH",
-                        relevance_score=s.score,
-                    )
-                except Exception as e:
-                    logger.warning(f"[WebResearchAgent] Failed to persist source {s.url}: {e}")
+        if workspace_id and sources_list:
+            try:
+                await source_repository.bulk_upsert_and_link_sources(
+                    workspace_id=workspace_id,
+                    run_id=run_id,
+                    sources=[
+                        {
+                            "url": s.url,
+                            "title": s.title,
+                            "author": s.author,
+                            "source_type": "WEB",
+                            "score": s.score,
+                            "metadata": {"provider": s.provider, "snippet": s.snippet, "score": s.score},
+                        }
+                        for s in sources_list
+                    ],
+                    discovery_method="WEB_SEARCH",
+                )
+            except Exception as e:
+                logger.warning(f"[WebResearchAgent] Failed batch source persistence: {e}")
 
         # Emit audit event
         await event_repository.create_event(
             run_id=run_id,
             event_type="SOURCES_DISCOVERED",
-            message=f"Discovered {len(sources_list)} unique sources across {len(executed_queries)} queries",
+            message=f"Discovered {len(sources_list)} unique sources across {len(clean_queries)} queries",
             agent_name="WebResearchAgent",
-            payload={"queries_count": len(executed_queries), "sources_count": len(sources_list)},
+            payload={"queries_count": len(clean_queries), "sources_count": len(sources_list)},
         )
 
         return WebResearchOutput(
-            queries_executed=executed_queries,
+            queries_executed=clean_queries,
             total_discovered=len(sources_list),
             sources=sources_list,
         )

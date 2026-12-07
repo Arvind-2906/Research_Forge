@@ -4,6 +4,8 @@ Generates professional exports in Markdown, DOCX, and PDF formats, and
 performs citation verification, coverage analysis, and provenance validation.
 """
 
+import base64
+import binascii
 import os
 import re
 import io
@@ -15,9 +17,11 @@ from typing import Dict, Any, List, Optional, Tuple
 
 import docx
 from docx.shared import Inches, Pt, RGBColor
+from PIL import Image as PILImage
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.platypus import (
+    Image as RLImage,
     SimpleDocTemplate,
     Paragraph,
     Spacer,
@@ -27,6 +31,29 @@ from reportlab.platypus import (
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from utils.logger import logger
+
+
+_DATA_IMAGE_RE = re.compile(
+    r"^!\[([^\]]*)\]\((data:image/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+))\)$",
+    re.IGNORECASE,
+)
+
+
+def _decode_markdown_data_image(line: str, max_bytes: int = 2 * 1024 * 1024) -> Optional[Tuple[str, str, bytes]]:
+    """Parses ![alt](data:image/png;base64,...) safely and returns (alt, normalized_data_uri, raw_bytes)."""
+    match = _DATA_IMAGE_RE.match((line or "").strip())
+    if not match:
+        return None
+    alt_text = match.group(1).strip() or "Architecture diagram"
+    b64_clean = re.sub(r"\s+", "", match.group(3))
+    try:
+        raw_bytes = base64.b64decode(b64_clean, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not raw_bytes or len(raw_bytes) > max_bytes:
+        return None
+    prefix = match.group(2).split(",", 1)[0].lower()
+    return alt_text, f"{prefix},{b64_clean}", raw_bytes
 
 
 class ReportExportService:
@@ -170,6 +197,18 @@ class ReportExportService:
             elif block.startswith("# "):
                 body_html.append(f"<h1>{html.escape(block[2:], quote=True)}</h1>")
             else:
+                decoded_img = _decode_markdown_data_image(block)
+                if decoded_img:
+                    alt_text, clean_uri, _ = decoded_img
+                    safe_alt = html.escape(alt_text, quote=True)
+                    safe_src = html.escape(clean_uri, quote=True)
+                    body_html.append(
+                        f'<figure style="margin:18px 0;text-align:center;">'
+                        f'<img src="{safe_src}" alt="{safe_alt}" style="max-width:100%;height:auto;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;" />'
+                        f'<figcaption style="font-size:0.85rem;color:#64748b;margin-top:6px;">{safe_alt}</figcaption>'
+                        f"</figure>"
+                    )
+                    continue
                 escaped_block = html.escape(block, quote=True)
                 formatted_para = re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", escaped_block)
                 formatted_para = re.sub(r"\*(.*?)\*", r"<em>\1</em>", formatted_para)
@@ -312,6 +351,17 @@ class ReportExportService:
                     if line.startswith("- ") or line.startswith("* "):
                         doc.add_paragraph(line[2:].strip(), style="List Bullet")
             else:
+                decoded_img = _decode_markdown_data_image(block)
+                if decoded_img:
+                    alt_text, _, raw_bytes = decoded_img
+                    try:
+                        doc.add_picture(io.BytesIO(raw_bytes), width=Inches(6.0))
+                        cap = doc.add_paragraph(alt_text)
+                        cap.runs[0].font.italic = True
+                        cap.runs[0].font.size = Pt(9.0)
+                        continue
+                    except Exception as img_err:
+                        logger.debug(f"[ReportExport] DOCX image embed skipped: {img_err}")
                 doc.add_paragraph(block)
 
         # Citations Section & Table
@@ -647,6 +697,26 @@ class ReportExportService:
                 _flush_para()
                 story.append(Paragraph(_md_to_rml(stripped[2:].strip()), h1_style))
                 continue
+
+            # Embedded diagram PNG/JPEG data URI image
+            decoded_img = _decode_markdown_data_image(stripped)
+            if decoded_img:
+                _flush_para()
+                alt_text, _, raw_bytes = decoded_img
+                try:
+                    with PILImage.open(io.BytesIO(raw_bytes)) as pil_img:
+                        px_w, px_h = pil_img.size
+                    max_w = letter[0] - 108  # 504 pt
+                    max_h = 340.0
+                    scale = min(max_w / max(px_w, 1), max_h / max(px_h, 1))
+                    draw_w = max(40.0, px_w * scale)
+                    draw_h = max(30.0, px_h * scale)
+                    story.append(Spacer(1, 6))
+                    story.append(RLImage(io.BytesIO(raw_bytes), width=draw_w, height=draw_h))
+                    story.append(Paragraph(xml_escape(_sanitize_pdf_text(alt_text)), meta_style))
+                    continue
+                except Exception as img_err:
+                    logger.debug(f"[ReportExport] PDF image embed skipped: {img_err}")
 
             # Bullet / numbered list item
             if re.match(r"^[-*]\s+", stripped):

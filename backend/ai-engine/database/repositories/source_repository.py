@@ -160,6 +160,122 @@ class SourceRepository:
 
     link_run_source = link_source_to_run
 
+    async def bulk_upsert_and_link_sources(
+        self,
+        workspace_id: str,
+        run_id: str,
+        sources: List[Dict[str, Any]],
+        discovery_method: str = "WEB_SEARCH",
+    ) -> int:
+        """Batch-upserts discovered ResearchSources and links them to a run in 2 vectorized SQL queries."""
+        if not workspace_id or not run_id or not sources:
+            return 0
+
+        deduped_by_hash: Dict[str, Dict[str, Any]] = {}
+        for s in sources:
+            raw_url = (s.get("url") or "").strip()
+            if not raw_url:
+                continue
+            canonical_url, canonical_hash, domain = self.canonicalize_url(raw_url)
+            if canonical_hash not in deduped_by_hash:
+                deduped_by_hash[canonical_hash] = {
+                    "id": generate_cuid("src_"),
+                    "url": raw_url,
+                    "canonical_url": canonical_url,
+                    "canonical_hash": canonical_hash,
+                    "domain": domain,
+                    "title": s.get("title"),
+                    "author": s.get("author"),
+                    "source_type": s.get("source_type") or "WEB",
+                    "metadata_json": json.dumps(s.get("metadata")) if s.get("metadata") is not None else None,
+                    "relevance_score": s.get("score"),
+                }
+
+        if not deduped_by_hash:
+            return 0
+
+        items = list(deduped_by_hash.values())
+        now = datetime.now(timezone.utc)
+
+        upsert_query = """
+            WITH input_rows AS (
+                SELECT * FROM UNNEST(
+                    %s::text[], %s::text[], %s::text[], %s::text[], %s::text[],
+                    %s::text[], %s::text[], %s::text[], %s::text[]
+                ) AS t(id, url, canonical_url, canonical_hash, title, domain, author, source_type, metadata_text)
+            )
+            INSERT INTO "ResearchSource" (
+                id, url, "canonicalUrl", "canonicalUrlHash", title, domain, author,
+                "sourceType", status, metadata, "workspaceId", "createdAt", "updatedAt"
+            )
+            SELECT
+                r.id, r.url, r.canonical_url, r.canonical_hash, r.title, r.domain, r.author,
+                r.source_type::"SourceType", 'DISCOVERED'::"SourceStatus",
+                CASE WHEN r.metadata_text IS NULL THEN NULL ELSE r.metadata_text::jsonb END,
+                %s, %s, %s
+            FROM input_rows r
+            ON CONFLICT ("workspaceId", "canonicalUrlHash") DO UPDATE
+            SET title = COALESCE(EXCLUDED.title, "ResearchSource".title),
+                "lastAccessedAt" = %s,
+                "updatedAt" = %s
+            RETURNING id, "canonicalUrlHash"
+        """
+
+        link_query = """
+            INSERT INTO "ResearchRunSource" (
+                id, "runId", "sourceId", "snapshotId", "discoveryMethod", "relevanceScore", "createdAt"
+            )
+            SELECT
+                t.id, %s, t.source_id, NULL, %s, t.score, %s
+            FROM UNNEST(%s::text[], %s::text[], %s::double precision[]) AS t(id, source_id, score)
+            ON CONFLICT ("runId", "sourceId") DO UPDATE
+            SET "relevanceScore" = COALESCE(EXCLUDED."relevanceScore", "ResearchRunSource"."relevanceScore")
+        """
+
+        async with db.get_connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor(row_factory=dict_row) as cur:
+                    await cur.execute(
+                        upsert_query,
+                        (
+                            [i["id"] for i in items],
+                            [i["url"] for i in items],
+                            [i["canonical_url"] for i in items],
+                            [i["canonical_hash"] for i in items],
+                            [i["title"] for i in items],
+                            [i["domain"] for i in items],
+                            [i["author"] for i in items],
+                            [i["source_type"] for i in items],
+                            [i["metadata_json"] for i in items],
+                            workspace_id,
+                            now,
+                            now,
+                            now,
+                            now,
+                        ),
+                    )
+                    returned_rows = await cur.fetchall()
+                    id_by_hash = {r["canonicalUrlHash"]: r["id"] for r in returned_rows}
+
+                    link_ids: List[str] = []
+                    source_ids: List[str] = []
+                    scores: List[Optional[float]] = []
+                    for i in items:
+                        sid = id_by_hash.get(i["canonical_hash"])
+                        if not sid:
+                            continue
+                        link_ids.append(generate_cuid("rns_"))
+                        source_ids.append(sid)
+                        raw_sc = i["relevance_score"]
+                        scores.append(float(raw_sc) if raw_sc is not None else None)
+
+                    if source_ids:
+                        await cur.execute(
+                            link_query,
+                            (run_id, discovery_method, now, link_ids, source_ids, scores),
+                        )
+                    return len(source_ids)
+
     async def create_chunk(
         self,
         snapshot_id: str,

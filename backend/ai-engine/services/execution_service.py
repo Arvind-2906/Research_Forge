@@ -96,13 +96,39 @@ class ExecutionService:
             payload={"thread_id": thread_id, "user_id": req.user_id},
         )
 
+        DEPTH_PROFILES = {
+            "shallow": {"max_iterations": 1, "max_queries": 3, "max_extract": 4, "max_diagrams": 1},
+            "standard": {"max_iterations": 1, "max_queries": 5, "max_extract": 5, "max_diagrams": 2},
+            "deep": {"max_iterations": 2, "max_queries": 8, "max_extract": 8, "max_diagrams": 2},
+        }
         config_data = run.get("configuration") or {}
         requires_approval = config_data.get("requires_approval", False)
-        raw_max_iter = config_data.get("max_iterations", 2)
-        try:
-            max_iterations = min(2, max(1, int(raw_max_iter)))
-        except (TypeError, ValueError):
-            max_iterations = 2
+        raw_depth = str(
+            config_data.get("researchDepth")
+            or config_data.get("research_depth")
+            or (req.config or {}).get("researchDepth")
+            or "standard"
+        ).strip().lower()
+        if raw_depth in ("quick", "shallow"):
+            research_depth = "shallow"
+        elif raw_depth in ("deep", "comprehensive"):
+            research_depth = "deep"
+        else:
+            research_depth = "standard"
+        profile = DEPTH_PROFILES[research_depth]
+
+        raw_max_iter = config_data.get("max_iterations")
+        if raw_max_iter is not None:
+            try:
+                max_iterations = min(2, max(1, int(raw_max_iter)))
+            except (TypeError, ValueError):
+                max_iterations = profile["max_iterations"]
+        else:
+            max_iterations = profile["max_iterations"]
+
+        max_queries = max(1, min(12, int(config_data.get("max_queries") or profile["max_queries"])))
+        max_extract = max(1, min(12, int(config_data.get("max_extract") or profile["max_extract"])))
+        max_diagrams = max(0, min(4, int(config_data.get("max_diagrams") or profile["max_diagrams"])))
 
         workspace_id = run.get("workspaceId")
         if not workspace_id and req.config:
@@ -140,6 +166,10 @@ class ExecutionService:
             "plan_approved": not requires_approval,
             "research_iterations": 0,
             "max_iterations": max_iterations,
+            "research_depth": research_depth,
+            "max_queries": max_queries,
+            "max_extract": max_extract,
+            "max_diagrams": max_diagrams,
             "needs_follow_up": False,
             "is_paused": False,
             "is_cancelled": False,
@@ -160,6 +190,10 @@ class ExecutionService:
                 "model_routing": model_routing,
                 "target_confidence": target_confidence,
                 "contradiction_gate": contradiction_gate,
+                "research_depth": research_depth,
+                "max_queries": max_queries,
+                "max_extract": max_extract,
+                "max_diagrams": max_diagrams,
             },
         }
 
@@ -184,79 +218,73 @@ class ExecutionService:
         )
 
     async def _handle_node_event(self, run_id: str, node_name: str, node_update: Any) -> None:
-        """Emits standard agent progress and domain-specific events for a completed node."""
+        """Emits standard agent progress and domain-specific events for a completed node in a single DB batch."""
         if node_name == "__interrupt__" or not isinstance(node_update, dict):
             return
         phase = node_update.get("current_phase", node_name.upper())
         status = node_update.get("current_status", "PROCESSING")
         progress_pct = NODE_PROGRESS_MAP.get(node_name, 50)
 
-        # 1. Agent completed event
-        await event_repository.create_event(
-            run_id=run_id,
-            event_type="agent.completed",
-            message=f"Agent '{node_name}' completed execution step ({phase})",
-            agent_name=node_name,
-            payload={"node": node_name, "status": status, "phase": phase},
-        )
+        events_batch = [
+            {
+                "event_type": "agent.completed",
+                "message": f"Agent '{node_name}' completed execution step ({phase})",
+                "agent_name": node_name,
+                "payload": {"node": node_name, "status": status, "phase": phase},
+            },
+            {
+                "event_type": "agent.progress",
+                "message": f"Workflow progress: {progress_pct}% (Node: {node_name})",
+                "agent_name": node_name,
+                "payload": {"progress": progress_pct, "node": node_name, "phase": phase},
+            },
+        ]
 
-        # 2. Agent progress event
-        await event_repository.create_event(
-            run_id=run_id,
-            event_type="agent.progress",
-            message=f"Workflow progress: {progress_pct}% (Node: {node_name})",
-            agent_name=node_name,
-            payload={"progress": progress_pct, "node": node_name, "phase": phase},
-        )
-
-        # 3. Domain-specific events
+        # Domain-specific events
         if node_name in ("web_research", "document_research"):
             sources = node_update.get("discovered_sources") or []
             chunks = node_update.get("source_chunks") or []
             count = len(sources) or len(chunks)
             if count > 0:
-                await event_repository.create_event(
-                    run_id=run_id,
-                    event_type="source.discovered",
-                    message=f"Discovered {count} research sources via {node_name}",
-                    agent_name=node_name,
-                    payload={"source_count": count},
-                )
+                events_batch.append({
+                    "event_type": "source.discovered",
+                    "message": f"Discovered {count} research sources via {node_name}",
+                    "agent_name": node_name,
+                    "payload": {"source_count": count},
+                })
         elif node_name == "source_extraction":
             extracted = node_update.get("extracted_sources") or []
-            await event_repository.create_event(
-                run_id=run_id,
-                event_type="source.extracted",
-                message=f"Extracted content from {len(extracted)} sources",
-                agent_name=node_name,
-                payload={"extracted_count": len(extracted)},
-            )
+            events_batch.append({
+                "event_type": "source.extracted",
+                "message": f"Extracted content from {len(extracted)} sources",
+                "agent_name": node_name,
+                "payload": {"extracted_count": len(extracted)},
+            })
         elif node_name == "evidence_extraction":
             claims = node_update.get("claims") or []
             evidence = node_update.get("evidence") or []
-            await event_repository.create_event(
-                run_id=run_id,
-                event_type="evidence.extracted",
-                message=f"Extracted {len(claims)} claims and {len(evidence)} evidence items",
-                agent_name=node_name,
-                payload={"claim_count": len(claims), "evidence_count": len(evidence)},
-            )
+            events_batch.append({
+                "event_type": "evidence.extracted",
+                "message": f"Extracted {len(claims)} claims and {len(evidence)} evidence items",
+                "agent_name": node_name,
+                "payload": {"claim_count": len(claims), "evidence_count": len(evidence)},
+            })
         elif node_name == "synthesis":
-            await event_repository.create_event(
-                run_id=run_id,
-                event_type="report.generating",
-                message="Synthesizing findings into structured draft sections",
-                agent_name=node_name,
-            )
+            events_batch.append({
+                "event_type": "report.generating",
+                "message": "Synthesizing findings into structured draft sections",
+                "agent_name": node_name,
+            })
         elif node_name in ("report_generation", "quality_review"):
             report = node_update.get("report") or {}
-            await event_repository.create_event(
-                run_id=run_id,
-                event_type="report.completed",
-                message="Final research report generated successfully",
-                agent_name=node_name,
-                payload={"report_title": report.get("title")},
-            )
+            events_batch.append({
+                "event_type": "report.completed",
+                "message": "Final research report generated successfully",
+                "agent_name": node_name,
+                "payload": {"report_title": report.get("title")},
+            })
+
+        await event_repository.create_events_batch(run_id, events_batch)
 
         # Update stage and tasks as nodes execute
         if node_name == "source_extraction":

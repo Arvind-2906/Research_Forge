@@ -5,6 +5,7 @@ direct HTTP deep page scraping with structured table parsing, or cached search s
 creating persistent SourceSnapshots.
 """
 
+import asyncio
 import html
 import re
 from html.parser import HTMLParser
@@ -306,85 +307,85 @@ class SourceExtractionAgent:
             return SourceExtractionOutput(total_extracted=0, extracted_sources=[])
 
         ranked_sources = sorted(sources, key=_source_rank_key, reverse=True)
-        logger.info(f"[SourceExtractionAgent] Extracting content for up to {max_extract} of {len(ranked_sources)} sources (run {run_id})")
-        extracted_items: List[ExtractedSourceItem] = []
+        logger.info(f"[SourceExtractionAgent] Extracting content concurrently for up to {max_extract} of {len(ranked_sources)} sources (run {run_id})")
 
         await mcp_manager.initialize()
+        sem = asyncio.Semaphore(4)
 
-        for s in ranked_sources[:max_extract]:
+        async def _extract_one(s: Dict[str, Any]) -> Optional[ExtractedSourceItem]:
             url = s.get("url")
             if not url:
-                continue
+                return None
 
-            content = ""
-            title = s.get("title") or url
-            author = s.get("author")
-            publish_date = s.get("published_date")
+            async with sem:
+                content = ""
+                title = s.get("title") or url
+                author = s.get("author")
+                publish_date = s.get("published_date")
 
-            # 1. Try deep scraping with Firecrawl MCP if configured
-            if url.startswith("http://") or url.startswith("https://"):
-                try:
-                    scrape_resp = await mcp_manager.invoke_tool(
-                        tool_name="firecrawl_scrape",
-                        arguments={"url": url, "formats": ["markdown"]},
-                        run_id=run_id,
-                        user_id=user_id,
-                        workspace_id=workspace_id,
-                    )
-                    if scrape_resp.status in ("SUCCESS", "COMPLETED") and isinstance(scrape_resp.result, dict):
-                        res_data = scrape_resp.result.get("data") if "data" in scrape_resp.result else scrape_resp.result
-                        content = res_data.get("markdown") or res_data.get("text") or ""
-                        meta = res_data.get("metadata", {})
-                        if not author and meta.get("author"):
-                            author = meta.get("author")
-                        if not publish_date and meta.get("publishedDate"):
-                            publish_date = meta.get("publishedDate")
-                except Exception as e:
-                    logger.debug(f"[SourceExtractionAgent] Firecrawl scrape failed for {url}: {e}")
+                # 1. Try deep scraping with Firecrawl MCP if configured
+                if url.startswith("http://") or url.startswith("https://"):
+                    try:
+                        scrape_resp = await mcp_manager.invoke_tool(
+                            tool_name="firecrawl_scrape",
+                            arguments={"url": url, "formats": ["markdown"]},
+                            run_id=run_id,
+                            user_id=user_id,
+                            workspace_id=workspace_id,
+                        )
+                        if scrape_resp.status in ("SUCCESS", "COMPLETED") and isinstance(scrape_resp.result, dict):
+                            res_data = scrape_resp.result.get("data") if "data" in scrape_resp.result else scrape_resp.result
+                            content = res_data.get("markdown") or res_data.get("text") or ""
+                            meta = res_data.get("metadata", {})
+                            if not author and meta.get("author"):
+                                author = meta.get("author")
+                            if not publish_date and meta.get("publishedDate"):
+                                publish_date = meta.get("publishedDate")
+                    except Exception as e:
+                        logger.debug(f"[SourceExtractionAgent] Firecrawl scrape failed for {url}: {e}")
 
-            # 2. Direct HTTP Deep Scraping fallback if Firecrawl didn't return content
-            if not content.strip() and (url.startswith("http://") or url.startswith("https://")):
-                direct_res = await direct_scrape_url(url)
-                if direct_res.get("content"):
-                    content = direct_res["content"]
-                    logger.info(f"[SourceExtractionAgent] Direct deep scraped {len(content)} chars from {url}")
-                    if (not title or title == url) and direct_res.get("title"):
-                        title = direct_res["title"]
+                # 2. Direct HTTP Deep Scraping fallback if Firecrawl didn't return content
+                if not content.strip() and (url.startswith("http://") or url.startswith("https://")):
+                    direct_res = await direct_scrape_url(url)
+                    if direct_res.get("content"):
+                        content = direct_res["content"]
+                        logger.info(f"[SourceExtractionAgent] Direct deep scraped {len(content)} chars from {url}")
+                        if (not title or title == url) and direct_res.get("title"):
+                            title = direct_res["title"]
 
-            # 3. Final Fallback to search snippet if deep scrape returned empty
-            if not content.strip():
-                content = s.get("snippet") or s.get("text") or ""
+                # 3. Final Fallback to search snippet if deep scrape returned empty
+                if not content.strip():
+                    content = s.get("snippet") or s.get("text") or ""
 
-            if not content.strip():
-                continue
+                if not content.strip():
+                    return None
 
-            # Clean and truncate content if overly verbose (up to 25,000 chars for deep tables & sections)
-            cleaned_content = content.strip()[:25000]
-            words = len(cleaned_content.split())
+                # Clean and truncate content if overly verbose (up to 25,000 chars for deep tables & sections)
+                cleaned_content = content.strip()[:25000]
+                words = len(cleaned_content.split())
 
-            snapshot_id = None
-            if workspace_id:
-                try:
-                    canonical_url, _, _ = source_repository.canonicalize_url(url)
-                    db_src = await source_repository.get_or_create_source(
-                        workspace_id=workspace_id,
-                        url=canonical_url,
-                        title=title,
-                        author=author,
-                    )
-                    snapshot = await source_repository.create_snapshot(
-                        source_id=db_src["id"],
-                        content=cleaned_content,
-                        title=title,
-                        author=author,
-                        metadata={"word_count": words, "publish_date": publish_date},
-                    )
-                    snapshot_id = snapshot["id"]
-                except Exception as e:
-                    logger.warning(f"[SourceExtractionAgent] Error creating snapshot for {url}: {e}")
+                snapshot_id = None
+                if workspace_id:
+                    try:
+                        canonical_url, _, _ = source_repository.canonicalize_url(url)
+                        db_src = await source_repository.get_or_create_source(
+                            workspace_id=workspace_id,
+                            url=canonical_url,
+                            title=title,
+                            author=author,
+                        )
+                        snapshot = await source_repository.create_snapshot(
+                            source_id=db_src["id"],
+                            content=cleaned_content,
+                            title=title,
+                            author=author,
+                            metadata={"word_count": words, "publish_date": publish_date},
+                        )
+                        snapshot_id = snapshot["id"]
+                    except Exception as e:
+                        logger.warning(f"[SourceExtractionAgent] Error creating snapshot for {url}: {e}")
 
-            extracted_items.append(
-                ExtractedSourceItem(
+                return ExtractedSourceItem(
                     url=url,
                     title=title,
                     content=cleaned_content,
@@ -393,7 +394,9 @@ class SourceExtractionAgent:
                     snapshot_id=snapshot_id,
                     word_count=words,
                 )
-            )
+
+        raw_extracted = await asyncio.gather(*[_extract_one(s) for s in ranked_sources[:max_extract]])
+        extracted_items: List[ExtractedSourceItem] = [item for item in raw_extracted if item is not None]
 
         await event_repository.create_event(
             run_id=run_id,
