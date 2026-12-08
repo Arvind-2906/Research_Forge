@@ -38,6 +38,7 @@ async def planner_node(state: ResearchState) -> Dict[str, Any]:
         query=query,
         specification=spec,
         auto_approve=not requires_approval,
+        research_depth=state.get("research_depth", "standard"),
     )
 
     plan_dict = plan_output.model_dump()

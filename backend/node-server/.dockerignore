@@ -1,0 +1,13 @@
+.git
+.gitignore
+node_modules
+tests
+storage
+.env
+.env.*
+!.env.example
+*.log
+*.md
+src/utils/test-db.js
+Dockerfile
+.dockerignore

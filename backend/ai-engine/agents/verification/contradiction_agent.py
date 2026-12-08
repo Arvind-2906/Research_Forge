@@ -49,6 +49,15 @@ class ContradictionAgent:
         if len(claims) < 2:
             return ContradictionOutput(has_contradictions=False, total_contradictions=0, items=[])
 
+        distinct_sources = {
+            str(c.get("source_url") or c.get("source") or "").strip()
+            for c in claims
+            if c.get("source_url") or c.get("source")
+        }
+        if len(distinct_sources) == 1:
+            logger.info(f"[ContradictionAgent] All {len(claims)} claims share 1 source; skipping cross-source check.")
+            return ContradictionOutput(has_contradictions=False, total_contradictions=0, items=[])
+
         # Include both initial and newest follow-up claims (prioritizing verified/partially-verified and recent entries)
         ordered_claims = list(reversed(claims))
         claims_summary = []

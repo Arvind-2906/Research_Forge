@@ -181,6 +181,7 @@ async def gap_analysis_node(state: ResearchState) -> Dict[str, Any]:
         sources_count=sources_count,
         target_confidence=target_conf,
         executed_queries=executed_queries,
+        research_depth=state.get("research_depth", "standard"),
     )
 
     update: Dict[str, Any] = {

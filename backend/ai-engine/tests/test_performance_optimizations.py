@@ -8,16 +8,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from agents.discovery.web_research_agent import web_research_agent
-from agents.extraction.source_extraction_agent import source_extraction_agent
+from agents.discovery.document_research_agent import document_research_agent
+from agents.discovery.web_research_agent import WebResearchOutput, DiscoveredSourceItem, web_research_agent
+from agents.extraction.source_extraction_agent import (
+    _select_diverse_sources,
+    _source_rank_key,
+    source_extraction_agent,
+)
 from agents.reporting.diagram_agent import (
     DiagramPlanOutput,
     PlannedDiagram,
     diagram_generation_agent,
 )
+from agents.verification.contradiction_agent import contradiction_agent
+from agents.verification.gap_analysis_agent import GapAnalysisLLMOutput, gap_analysis_agent
 from database.repositories.claim_repository import claim_repository
 from database.repositories.event_repository import event_repository
 from database.repositories.source_repository import source_repository
+from graph.nodes.discovery_nodes import web_research_node
 from mcp.manager import MCPManager
 from schemas.mcp import MCPToolDefinition, MCPToolResult
 from schemas.execution import ExecuteRunRequest
@@ -275,7 +283,7 @@ async def test_diagram_agent_parallel_kroki_and_zero_cap():
     [
         ({"researchDepth": "shallow", "maxIterations": 2}, 1, 3, 4, 1),
         ({"researchDepth": "quick", "maxIterations": 2}, 1, 3, 4, 1),
-        ({"researchDepth": "standard", "maxIterations": 2}, 1, 5, 5, 2),
+        ({"researchDepth": "standard", "maxIterations": 2}, 2, 5, 6, 2),
         ({"researchDepth": "deep", "maxIterations": 2}, 2, 8, 8, 2),
         ({"researchDepth": "comprehensive"}, 2, 8, 8, 2),
     ],
@@ -393,3 +401,173 @@ async def test_mcp_manager_parallelizes_lookups_and_completion():
     assert resp.status == "SUCCESS"
     # Parallel stages: max(0.10,0.10) + max(0.10,0.12) + max(0.10,0.10) = ~0.32s (vs ~0.62s sequential)
     assert elapsed < 0.45
+
+
+def test_diverse_source_selection_prevents_single_query_monopoly_and_prefers_official_docs():
+    candidates = [
+        # Query 0 returns noisy repo/forum pages with high keyword match scores
+        {"url": "https://stackoverflow.com/questions/47793812/docker-source", "score": 0.99, "query_index": 0},
+        {"url": "https://www.reddit.com/r/docker/comments/xyz", "score": 0.98, "query_index": 0},
+        {"url": "https://github.com/moby/moby", "score": 0.97, "query_index": 0},
+        {"url": "https://github.com/docker/for-linux", "score": 0.96, "query_index": 0},
+        # Queries 1..3 return actual official architecture/lifecycle docs with moderate scores
+        {"url": "https://docs.docker.com/engine/", "score": 0.81, "query_index": 1},
+        {"url": "https://vectree.io/c/docker-engine-containerd-runc-architecture", "score": 0.83, "query_index": 2},
+        {"url": "https://techearl.com/docker-container-lifecycle", "score": 0.85, "query_index": 3},
+    ]
+    picked = _select_diverse_sources(candidates, max_extract=4)
+    picked_urls = [p["url"] for p in picked]
+    # Must select one URL from each query bucket (0, 1, 2, 3) rather than 4 from query 0
+    assert len(picked) == 4
+    assert "https://docs.docker.com/engine/" in picked_urls
+    assert "https://vectree.io/c/docker-engine-containerd-runc-architecture" in picked_urls
+    assert "https://techearl.com/docker-container-lifecycle" in picked_urls
+    # Official docs tier beats stackoverflow/reddit/bare github repo chrome
+    assert _source_rank_key({"url": "https://docs.docker.com/engine/", "score": 0.70}) > _source_rank_key(
+        {"url": "https://github.com/moby/moby", "score": 0.99}
+    )
+
+
+@pytest.mark.asyncio
+async def test_web_research_node_prioritizes_planner_queries_over_intake_keywords():
+    captured_queries = []
+
+    async def _fake_web_run(**kwargs):
+        captured_queries.extend(kwargs["queries"][: kwargs["max_queries"]])
+        return WebResearchOutput(queries_executed=kwargs["queries"], total_discovered=0, sources=[])
+
+    state = {
+        "run_id": "run_qprio",
+        "research_query": "Docker Engine architecture",
+        "research_iterations": 1,
+        "max_queries": 3,
+        "search_queries": ["Docker source code", "Docker overview", "Docker Engine components"],
+        "research_plan": {
+            "search_queries": [
+                "Docker Engine components dockerd containerd runc",
+                "Docker container lifecycle states",
+            ]
+        },
+        "discovered_sources": [],
+    }
+    with patch("graph.nodes.discovery_nodes.web_research_agent.run", side_effect=_fake_web_run):
+        await web_research_node(state)
+
+    assert captured_queries == [
+        "Docker Engine components dockerd containerd runc",
+        "Docker container lifecycle states",
+        "Docker source code",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_document_research_agent_skips_embedding_when_no_chunks_exist():
+    embed_mock = AsyncMock()
+    with (
+        patch("agents.discovery.document_research_agent.source_repository.has_any_chunks", new=AsyncMock(return_value=False)),
+        patch("agents.discovery.document_research_agent.embedding_service.embed_query", embed_mock),
+    ):
+        out = await document_research_agent.run(run_id="run_nodocs", query="Docker", workspace_id="ws_1")
+
+    assert out.total_chunks == 0
+    embed_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_contradiction_agent_skips_llm_on_single_source_claims():
+    llm_mock = AsyncMock()
+    with patch("agents.verification.contradiction_agent.llm_service.ainvoke_structured", llm_mock):
+        out = await contradiction_agent.run(
+            run_id="run_1src",
+            claims=[
+                {"claim_text": "Fact A", "source_url": "https://docs.docker.com/engine/"},
+                {"claim_text": "Fact B", "source_url": "https://docs.docker.com/engine/"},
+            ],
+        )
+
+    assert out.has_contradictions is False
+    llm_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gap_analysis_standard_exits_early_when_covered_and_retries_when_low():
+    # High Pass-1 coverage on standard exits without extra LLM call
+    llm_mock = AsyncMock()
+    with patch("agents.verification.gap_analysis_agent.llm_service.ainvoke_structured", llm_mock):
+        covered = await gap_analysis_agent.run(
+            run_id="run_cov_ok",
+            research_query="Docker Engine architecture",
+            dimensions=["Components", "Lifecycle"],
+            verified_claims=[
+                {"claim_text": "C1", "status": "VERIFIED", "source_url": "https://a.com"},
+                {"claim_text": "C2", "status": "VERIFIED", "source_url": "https://b.com"},
+                {"claim_text": "C3", "status": "VERIFIED", "source_url": "https://c.com"},
+                {"claim_text": "C4", "status": "VERIFIED", "source_url": "https://d.com"},
+            ],
+            current_iteration=1,
+            max_iterations=2,
+            coverage_assessment={"coverage_score": 0.75, "missing_aspects": [], "evaluations": []},
+            sources_count=4,
+            research_depth="standard",
+        )
+    assert covered.needs_more_research is False
+    llm_mock.assert_not_awaited()
+
+    # 0% coverage on standard triggers targeted Pass-2 recovery (capped at <=3 queries)
+    fake_gap_llm = GapAnalysisLLMOutput(
+        objective_satisfied=False,
+        confidence_level=0.1,
+        identified_gaps=["Missing daemon/runc internals"],
+        recommended_search_queries=["dockerd containerd runc architecture", "docker engine API", "cgroups namespaces", "extra query"],
+    )
+    with (
+        patch("agents.verification.gap_analysis_agent.llm_service.ainvoke_structured", new=AsyncMock(return_value=SimpleNamespace(parsed=fake_gap_llm))),
+        patch("agents.verification.gap_analysis_agent.event_repository.create_event", new=AsyncMock()),
+    ):
+        low = await gap_analysis_agent.run(
+            run_id="run_cov_low",
+            research_query="Docker Engine architecture",
+            dimensions=["Components", "Lifecycle"],
+            verified_claims=[{"claim_text": "C1", "status": "VERIFIED", "source_url": "https://a.com"}],
+            current_iteration=1,
+            max_iterations=2,
+            coverage_assessment={"coverage_score": 0.0, "missing_aspects": ["Components"], "evaluations": []},
+            sources_count=4,
+            research_depth="standard",
+        )
+    assert low.needs_more_research is True
+    assert len(low.follow_up_queries) == 3
+
+
+@pytest.mark.asyncio
+async def test_diagram_agent_uses_claims_context_when_synthesis_sections_thin():
+    captured_prompts = []
+
+    async def _fake_plan(messages, schema, **kwargs):
+        captured_prompts.append(messages[-1].content)
+        return SimpleNamespace(
+            parsed=DiagramPlanOutput(
+                should_include=True,
+                diagrams=[PlannedDiagram(title="Docker", caption="Engine", diagram_type="mermaid", diagram_source="flowchart LR\nCLI-->dockerd")],
+            )
+        )
+
+    with (
+        patch("agents.reporting.diagram_agent.llm_service.ainvoke_structured", side_effect=_fake_plan),
+        patch("agents.reporting.diagram_agent.mcp_manager.initialize", new=AsyncMock()),
+        patch(
+            "agents.reporting.diagram_agent.mcp_manager.invoke_tool",
+            new=AsyncMock(return_value=SimpleNamespace(status="SUCCESS", result={"data": {"data_uri": "data:image/png;base64,ZmFrZQ=="}}, error=None)),
+        ),
+        patch("agents.reporting.diagram_agent.event_repository.create_event", new=AsyncMock()),
+    ):
+        diagrams = await diagram_generation_agent.run(
+            run_id="run_diag_claims",
+            research_query="Docker Engine architecture and container fundamentals",
+            synthesis={"executive_summary": "Summary", "sections": []},
+            claims=[{"claim_text": "dockerd communicates with containerd and runc"}],
+            max_diagrams=1,
+        )
+
+    assert len(diagrams) == 1
+    assert "dockerd communicates with containerd and runc" in captured_prompts[0]

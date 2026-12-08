@@ -35,6 +35,7 @@ async def report_generation_node(state: ResearchState) -> Dict[str, Any]:
             workspace_id=workspace_id,
             user_id=user_id,
             max_diagrams=max_diagrams,
+            claims=claims,
         )
     except Exception as diag_err:
         logger.warning(f"[GraphNode:ReportGeneration] Diagram step skipped for run {run_id}: {diag_err}")

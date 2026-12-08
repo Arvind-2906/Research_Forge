@@ -39,6 +39,7 @@ class ResearchSynthesisAgent:
         contradictions: Optional[List[Dict[str, Any]]] = None,
         evidence_pool: Optional[List[Dict[str, Any]]] = None,
         human_guidance: Optional[str] = None,
+        research_depth: str = "standard",
     ) -> ResearchSynthesisOutput:
         """Synthesizes verified findings into thematic sections."""
         logger.info(f"[SynthesisAgent] Synthesizing {len(verified_claims)} claims for run {run_id}")
@@ -92,6 +93,13 @@ class ResearchSynthesisAgent:
                 + wrap_untrusted_content(human_guidance, label="reviewer_guidance")
             )
 
+        depth_norm = (research_depth or "standard").strip().lower()
+        section_rule = (
+            "5. CONCISE QUICK BRIEF: Group findings into 2-3 crisp thematic sections with concise bullet takeaways."
+            if depth_norm == "shallow"
+            else "5. TOPIC-SPECIFIC STRUCTURE: Group findings into 2-5 thematic sections whose titles directly match the subject matter (e.g. tournament format, qualified teams, prize pool, winners for Esports; architecture, training, distillation, benchmarks for AI; regulations, scope, obligations for Legal)."
+        )
+
         system_prompt = f"""
 You are the Senior Research Synthesis Agent for ResearchForge.
 Your task is to synthesize the verified evidence into a concrete, highly informative, fact-grounded research narrative answering the query.
@@ -105,8 +113,9 @@ CRITICAL GROUNDING DIRECTIVES:
 2. DO NOT HALLUCINATE OR SPECULATE: Never invent fictional team names (e.g. "Team Alpha", "Team Bravo"), fictional players, tournament scores, model architectures, parameters, or legal directives.
 3. EXPLICIT GAP REPORTING: If empirical data was NOT found for a specific dimension or sub-question, explicitly write that data was not available in retrieved sources rather than inventing placeholder facts.
 4. CITATION FORMAT: Cite evidence inline using the exact Evidence ID provided above, for example: `[Evidence: {example_eid}]`.
-5. TOPIC-SPECIFIC STRUCTURE: Group findings into 2-5 thematic sections whose titles directly match the subject matter (e.g. tournament format, qualified teams, prize pool, winners for Esports; architecture, training, distillation, benchmarks for AI; regulations, scope, obligations for Legal).
-6. FORBIDDEN BOILERPLATE: Do NOT use generic academic filler phrases like "Core Epistemic Invariant", "Primary Empirical Baseline", "Methodology Boundary Analysis", "Cross-Domain Comparative Limits", or "Strategic Directives". Use clear, professional, direct analysis.
+{section_rule}
+6. OUTPUT COMPACTNESS: Put all analytical body prose inside `sections[].content`. Set `synthesis_narrative` to `""` and `cited_evidence_ids` to `[]` to avoid duplicating prose.
+7. FORBIDDEN BOILERPLATE: Do NOT use generic academic filler phrases like "Core Epistemic Invariant", "Primary Empirical Baseline", "Methodology Boundary Analysis", "Cross-Domain Comparative Limits", or "Strategic Directives". Use clear, professional, direct analysis.
 """
         user_prompt = (
             f"Research Query:\n{wrap_untrusted_content(research_query, label='research_query')}\n\n"

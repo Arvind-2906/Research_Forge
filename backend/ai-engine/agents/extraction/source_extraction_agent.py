@@ -9,7 +9,7 @@ import asyncio
 import html
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from typing import List, Dict, Any, Optional
 import httpx
 from pydantic import BaseModel, Field
@@ -265,29 +265,108 @@ class SourceExtractionOutput(BaseModel):
     extracted_sources: List[ExtractedSourceItem]
 
 
-PRIORITY_DOMAINS = (
+AUTHORITATIVE_DOC_DOMAINS = (
+    "docs.docker.com",
+    "kubernetes.io",
+    "docs.python.org",
     "liquipedia.net",
     "arxiv.org",
-    "github.com",
     "huggingface.co",
     "eur-lex.europa.eu",
     "europa.eu",
     "openai.com",
     "deepseek.com",
     "wikipedia.org",
+    "rfc-editor.org",
+    "developer.mozilla.org",
+)
+
+FORUM_QA_DOMAINS = (
+    "reddit.com",
+    "stackoverflow.com",
+    "stackexchange.com",
+    "quora.com",
 )
 
 
+def _is_bare_github_repo(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        if "github.com" not in host:
+            return False
+        parts = [p for p in parsed.path.split("/") if p]
+        # Repo landing page (/owner/repo or /owner/repo/tree/...) often scrapes nav chrome rather than prose
+        return len(parts) <= 2 or (len(parts) >= 3 and parts[2] in ("tree", "issues", "pulls"))
+    except Exception:
+        return False
+
+
 def _source_rank_key(source: Dict[str, Any]) -> tuple:
-    """Ranks candidate sources by primary domain authority first, then relevance score."""
+    """Ranks candidate sources: official docs (2) > technical articles (1) > forums/bare repo chrome (0)."""
     url = (source.get("url") or "").lower()
-    is_priority = 1 if any(dom in url for dom in PRIORITY_DOMAINS) else 0
+    try:
+        host = (urlparse(url).netloc or "").lower()
+    except Exception:
+        host = ""
+
+    if any(dom in url for dom in AUTHORITATIVE_DOC_DOMAINS) or host.startswith("docs.") or host.startswith("developer."):
+        authority_tier = 2
+    elif any(dom in host for dom in FORUM_QA_DOMAINS) or _is_bare_github_repo(url):
+        authority_tier = 0
+    else:
+        authority_tier = 1
+
     raw_score = source.get("score")
     try:
         score_val = float(raw_score) if raw_score is not None else 0.0
     except (TypeError, ValueError):
         score_val = 0.0
-    return (is_priority, score_val)
+    return (authority_tier, score_val)
+
+
+def _select_diverse_sources(sources: List[Dict[str, Any]], max_extract: int) -> List[Dict[str, Any]]:
+    """Selects top-ranked URLs round-robin across distinct search queries so one query cannot monopolize slots."""
+    if max_extract <= 0 or not sources:
+        return []
+
+    buckets: Dict[int, List[Dict[str, Any]]] = {}
+    for s in sources:
+        q_idx = int(s.get("query_index") or 0)
+        buckets.setdefault(q_idx, []).append(s)
+
+    for q_idx in buckets:
+        buckets[q_idx].sort(key=_source_rank_key, reverse=True)
+
+    selected: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    # Pass 1: take the best URL from each query bucket first
+    for q_idx in sorted(buckets.keys()):
+        for cand in buckets[q_idx]:
+            u = cand.get("url")
+            if u and u not in seen_urls:
+                selected.append(cand)
+                seen_urls.add(u)
+                break
+        if len(selected) >= max_extract:
+            return selected[:max_extract]
+
+    # Pass 2: fill remaining slots by global rank across unpicked candidates
+    remaining = sorted(
+        [s for s in sources if s.get("url") and s.get("url") not in seen_urls],
+        key=_source_rank_key,
+        reverse=True,
+    )
+    for cand in remaining:
+        u = cand.get("url")
+        if u not in seen_urls:
+            selected.append(cand)
+            seen_urls.add(u)
+            if len(selected) >= max_extract:
+                break
+
+    return selected
 
 
 class SourceExtractionAgent:
@@ -301,12 +380,12 @@ class SourceExtractionAgent:
         user_id: Optional[str] = None,
         max_extract: int = 8,
     ) -> SourceExtractionOutput:
-        """Extracts deep content for top sources and creates database snapshots."""
+        """Extracts deep content for top diverse sources and creates database snapshots."""
         if not sources:
             logger.info(f"[SourceExtractionAgent] No new sources to extract for run {run_id}")
             return SourceExtractionOutput(total_extracted=0, extracted_sources=[])
 
-        ranked_sources = sorted(sources, key=_source_rank_key, reverse=True)
+        ranked_sources = _select_diverse_sources(sources, max_extract)
         logger.info(f"[SourceExtractionAgent] Extracting content concurrently for up to {max_extract} of {len(ranked_sources)} sources (run {run_id})")
 
         await mcp_manager.initialize()

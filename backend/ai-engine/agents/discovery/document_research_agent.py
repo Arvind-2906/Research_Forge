@@ -45,6 +45,11 @@ class DocumentResearchAgent:
             return DocumentResearchOutput(total_chunks=0, chunks=[])
 
         try:
+            # 0. Fast-skip expensive query embedding when workspace/run has no ingested document chunks
+            if not await source_repository.has_any_chunks(workspace_id=workspace_id, run_id=run_id):
+                logger.info(f"[DocumentResearchAgent] No embedded document chunks exist for run {run_id}; skipping embed_query.")
+                return DocumentResearchOutput(total_chunks=0, chunks=[])
+
             # 1. Embed search query into 384-d vector
             vector = await embedding_service.embed_query(query)
 

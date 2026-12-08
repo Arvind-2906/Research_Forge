@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env*.example
+node_modules
+backend
+frontend
+docs
+security
+.agents
+README.md
+*.log

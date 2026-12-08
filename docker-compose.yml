@@ -1,0 +1,116 @@
+# ==============================================================================
+# ResearchForge — AWS EC2 Docker Compose Stack
+# External DB: Neon PostgreSQL with pgvector (DATABASE_URL)
+# ==============================================================================
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: researchforge-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 300m
+    restart: unless-stopped
+    networks:
+      - researchforge-net
+
+  ai-engine:
+    build:
+      context: ./backend/ai-engine
+      dockerfile: Dockerfile
+    container_name: researchforge-ai-engine
+    env_file:
+      - path: ./.env
+        required: false
+      - path: ./backend/ai-engine/.env
+        required: false
+    environment:
+      ENV: production
+      ENVIRONMENT: ${AI_ENGINE_ENV:-production}
+      HOST: "0.0.0.0"
+      PORT: "8000"
+      REDIS_URL: redis://redis:6379
+      NODE_BACKEND_URL: http://node-server:5000
+      KROKI_ENABLED: ${KROKI_ENABLED:-true}
+      KROKI_BASE_URL: ${KROKI_BASE_URL:-https://kroki.io}
+      FASTEMBED_CACHE_PATH: /app/.cache/fastembed
+    volumes:
+      - exports_data:/app/storage/exports
+      - fastembed_cache:/app/.cache/fastembed
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 2g
+    restart: unless-stopped
+    networks:
+      - researchforge-net
+
+  node-server:
+    build:
+      context: ./backend/node-server
+      dockerfile: Dockerfile
+    container_name: researchforge-node-server
+    env_file:
+      - path: ./.env
+        required: false
+      - path: ./backend/node-server/.env
+        required: false
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: "5000"
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      REDIS_URL: redis://redis:6379
+      AI_ENGINE_URL: http://ai-engine:8000
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:5000}
+    ports:
+      - "${PORT_NODE_SERVER:-5000}:5000"
+    volumes:
+      - exports_data:/app/storage/exports:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      ai-engine:
+        condition: service_healthy
+    mem_limit: 768m
+    restart: unless-stopped
+    networks:
+      - researchforge-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5000/api}
+        NEXT_PUBLIC_AI_ENGINE_URL: ${NEXT_PUBLIC_AI_ENGINE_URL:-http://localhost:8000}
+    container_name: researchforge-frontend
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "${PORT_FRONTEND:-3000}:3000"
+    depends_on:
+      node-server:
+        condition: service_healthy
+    mem_limit: 512m
+    restart: unless-stopped
+    networks:
+      - researchforge-net
+
+volumes:
+  redis_data:
+  exports_data:
+  fastembed_cache:
+
+networks:
+  researchforge-net:
+    driver: bridge

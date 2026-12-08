@@ -32,9 +32,18 @@ async def web_research_node(state: ResearchState) -> Dict[str, Any]:
         queries = follow_ups
         logger.info(f"[GraphNode:WebResearch] Targeted follow-up iteration {current_iter} with {len(queries)} queries: {queries}")
     else:
-        queries = state.get("search_queries", [])
-        if not queries:
-            queries = [state.get("research_query", "")]
+        # Prioritize PlannerAgent's sub-question queries ahead of generic IntakeAgent keywords
+        plan_queries = (state.get("research_plan") or {}).get("search_queries") or []
+        state_queries = state.get("search_queries", [])
+        merged: List[str] = []
+        seen_q = set()
+        for q in list(plan_queries) + list(state_queries):
+            q_clean = (q or "").strip()
+            q_key = q_clean.lower()
+            if q_clean and q_key not in seen_q:
+                seen_q.add(q_key)
+                merged.append(q_clean)
+        queries = merged or [state.get("research_query", "")]
 
     max_queries = int(state.get("max_queries") or 8)
     logger.info(f"[GraphNode:WebResearch] Executing search for {len(queries)} queries (cap {max_queries}, run {run_id}, iter {current_iter})")

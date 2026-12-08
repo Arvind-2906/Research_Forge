@@ -107,7 +107,7 @@ class CoverageAgent:
             llm_result = await llm_service.ainvoke_structured(
                 messages=build_agent_messages(system_prompt, user_prompt),
                 schema=CoverageLLMOutput,
-                role=ModelRole.PRIMARY,
+                role=ModelRole.LIGHTWEIGHT,
                 temperature=0.1,
             )
             raw = llm_result.parsed

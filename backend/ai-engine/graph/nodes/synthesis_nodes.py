@@ -29,6 +29,7 @@ async def synthesis_node(state: ResearchState) -> Dict[str, Any]:
         contradictions=contradictions,
         evidence_pool=evidence,
         human_guidance=human_guidance,
+        research_depth=state.get("research_depth", "standard"),
     )
 
     return {

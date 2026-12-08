@@ -60,6 +60,7 @@ class ResearchGapAnalysisAgent:
         sources_count: int = 0,
         target_confidence: float = 0.85,
         executed_queries: Optional[List[str]] = None,
+        research_depth: str = "standard",
     ) -> GapAnalysisOutput:
         """Determines if the research is complete or requires another loop based on confidence and coverage."""
         # Hard cap at 2 passes maximum to guarantee bounded token & latency budget
@@ -108,7 +109,24 @@ class ResearchGapAnalysisAgent:
             3,
         )
 
-        # Early exit ONLY when BOTH empirical confidence and coverage meet target threshold (85%+) with 0 gaps
+        depth_norm = (research_depth or "standard").strip().lower()
+        effective_cov_threshold = 0.70 if depth_norm == "standard" else target_confidence
+        effective_conf_threshold = 0.72 if depth_norm == "standard" else target_confidence
+
+        # Early exit when coverage and confidence satisfy the depth profile bar
+        if depth_norm == "standard" and coverage_assessment and coverage_score >= effective_cov_threshold and empirical_confidence >= effective_conf_threshold:
+            logger.info(
+                f"[GapAnalysisAgent] Standard depth threshold met in Pass 1 (confidence={empirical_confidence*100:.1f}%, "
+                f"coverage={coverage_score*100:.1f}% >= 70%). Proceeding directly to synthesis."
+            )
+            return GapAnalysisOutput(
+                needs_more_research=False,
+                current_iteration=current_iteration,
+                max_iterations=max_iterations,
+                identified_gaps=[],
+                follow_up_queries=[],
+            )
+
         if (
             coverage_assessment
             and empirical_confidence >= target_confidence
@@ -182,13 +200,15 @@ Determine:
             raw_queries = [f"{research_query} {aspect}" for aspect in fallback_items[:3]]
 
         queries = [q for q in (scrub_external_search_query(item) for item in (raw_queries or [])) if q]
+        if depth_norm == "standard":
+            queries = queries[:3]
 
         needs_more = (
             (
                 not parsed.objective_satisfied
-                or empirical_confidence < target_confidence
-                or coverage_score < target_confidence
-                or len(unanswered_questions) > 0
+                or empirical_confidence < effective_conf_threshold
+                or coverage_score < effective_cov_threshold
+                or (depth_norm == "deep" and len(unanswered_questions) > 0)
             )
             and len(queries) > 0
             and current_iteration < max_iterations

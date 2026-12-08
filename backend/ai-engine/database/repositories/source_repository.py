@@ -323,6 +323,46 @@ class SourceRepository:
                 )
                 return await cur.fetchone()
 
+    async def has_any_chunks(
+        self,
+        workspace_id: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ) -> bool:
+        """Fast existence check to avoid embedding queries when no workspace/run document chunks exist."""
+        norm_ws = (workspace_id or "").strip() or None
+        norm_run = (run_id or "").strip() or None
+        if not norm_ws and not norm_run:
+            return False
+
+        if norm_ws:
+            query = """
+                SELECT 1
+                FROM "SourceChunk" c
+                JOIN "SourceSnapshot" sn ON c."snapshotId" = sn.id
+                JOIN "ResearchSource" s ON sn."sourceId" = s.id
+                WHERE c.embedding IS NOT NULL
+                  AND s."workspaceId" = %s
+                LIMIT 1
+            """
+            params = (norm_ws,)
+        else:
+            query = """
+                SELECT 1
+                FROM "SourceChunk" c
+                JOIN "SourceSnapshot" sn ON c."snapshotId" = sn.id
+                JOIN "ResearchSource" s ON sn."sourceId" = s.id
+                JOIN "ResearchRunSource" rns ON s.id = rns."sourceId"
+                WHERE c.embedding IS NOT NULL
+                  AND rns."runId" = %s
+                LIMIT 1
+            """
+            params = (norm_run,)
+
+        async with db.get_connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(query, params)
+                return (await cur.fetchone()) is not None
+
     async def search_similar_chunks(
         self,
         query_embedding: List[float],

@@ -98,7 +98,7 @@ class ExecutionService:
 
         DEPTH_PROFILES = {
             "shallow": {"max_iterations": 1, "max_queries": 3, "max_extract": 4, "max_diagrams": 1},
-            "standard": {"max_iterations": 1, "max_queries": 5, "max_extract": 5, "max_diagrams": 2},
+            "standard": {"max_iterations": 2, "max_queries": 5, "max_extract": 6, "max_diagrams": 2},
             "deep": {"max_iterations": 2, "max_queries": 8, "max_extract": 8, "max_diagrams": 2},
         }
         config_data = run.get("configuration") or {}

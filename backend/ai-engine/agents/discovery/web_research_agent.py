@@ -21,6 +21,7 @@ class DiscoveredSourceItem(BaseModel):
     published_date: Optional[str] = None
     score: Optional[float] = None
     provider: str = "web_search"
+    query_index: int = 0
 
 
 class WebResearchOutput(BaseModel):
@@ -51,7 +52,7 @@ class WebResearchAgent:
 
         sem = asyncio.Semaphore(4)
 
-        async def _run_single_query(query_str: str) -> List[Dict[str, Any]]:
+        async def _run_single_query(q_idx: int, query_str: str) -> tuple[int, List[Dict[str, Any]]]:
             async with sem:
                 logger.info(f"[WebResearchAgent] Executing query: '{query_str}'")
                 resp = await mcp_manager.invoke_tool(
@@ -63,7 +64,7 @@ class WebResearchAgent:
                 )
                 if resp.status in ("SUCCESS", "COMPLETED") and isinstance(resp.result, dict):
                     data = resp.result.get("data") if "data" in resp.result else resp.result
-                    return data.get("results", []) if isinstance(data, dict) else []
+                    return q_idx, (data.get("results", []) if isinstance(data, dict) else [])
 
                 logger.warning(f"[WebResearchAgent] Tavily search issue ({resp.error}), falling back to Exa")
                 exa_resp = await mcp_manager.invoke_tool(
@@ -75,11 +76,11 @@ class WebResearchAgent:
                 )
                 if exa_resp.status in ("SUCCESS", "COMPLETED") and isinstance(exa_resp.result, dict):
                     data = exa_resp.result.get("data") if "data" in exa_resp.result else exa_resp.result
-                    return data.get("results", []) if isinstance(data, dict) else []
-                return []
+                    return q_idx, (data.get("results", []) if isinstance(data, dict) else [])
+                return q_idx, []
 
-        per_query_results = await asyncio.gather(*[_run_single_query(q) for q in clean_queries])
-        for results in per_query_results:
+        per_query_results = await asyncio.gather(*[_run_single_query(idx, q) for idx, q in enumerate(clean_queries)])
+        for q_idx, results in per_query_results:
             for item in results:
                 url = item.get("url")
                 if not url:
@@ -94,6 +95,7 @@ class WebResearchAgent:
                         published_date=item.get("published_date") or item.get("publishedDate"),
                         score=item.get("score"),
                         provider="tavily" if "score" in item else "exa",
+                        query_index=q_idx,
                     )
 
         # Batch-persist discovered sources in Neon PostgreSQL if workspace_id is provided
