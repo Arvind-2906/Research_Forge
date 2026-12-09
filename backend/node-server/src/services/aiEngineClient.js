@@ -6,7 +6,7 @@ import { AppError } from "../middleware/errorHandler.js";
  */
 export class AIEngineClient {
   static get baseURL() {
-    return config.AI_ENGINE_URL;
+    return config.AI_ENGINE_URL.replace(/\/+$/, "");
   }
 
   static get defaultHeaders() {

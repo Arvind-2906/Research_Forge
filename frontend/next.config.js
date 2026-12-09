@@ -44,7 +44,7 @@ if (isProduction && apiOrigin.startsWith("https://")) {
 }
 
 const nextConfig = {
-  output: "standalone",
+  ...(process.env.DOCKER_BUILD === "true" ? { output: "standalone" } : {}),
   reactStrictMode: true,
   poweredByHeader: false,
   async headers() {

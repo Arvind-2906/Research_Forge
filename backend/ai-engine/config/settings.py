@@ -24,6 +24,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_internal_secrets(self) -> "Settings":
+        self.NODE_BACKEND_URL = (self.NODE_BACKEND_URL or "").strip().rstrip("/")
         secret = (self.INTERNAL_SERVICE_SECRET or "").strip()
         if not secret or len(secret) < 32:
             raise ValueError(

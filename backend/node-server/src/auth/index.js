@@ -1,9 +1,10 @@
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { prisma } from "../services/prisma.js";
-import { config } from "../config/index.js";
+import { config, getAllowedOrigins } from "../config/index.js";
 import { emailService } from "../services/emailService.js";
 import { logger } from "../utils/logger.js";
+import { getAuthCookieOptions } from "./tokens.js";
 
 export async function handleUserRegisteredHook(user) {
   if (!user?.email) return { sent: false, skipped: true };
@@ -24,7 +25,7 @@ export const auth = betterAuth({
   }),
   secret: config.BETTER_AUTH_SECRET,
   baseURL: config.BETTER_AUTH_URL,
-  trustedOrigins: [config.FRONTEND_URL],
+  trustedOrigins: getAllowedOrigins(config),
   socialProviders: {
     github: {
       clientId: config.GITHUB_CLIENT_ID || "",
@@ -55,11 +56,8 @@ export const auth = betterAuth({
     },
   },
   advanced: {
-    defaultCookieAttributes: {
-      sameSite: "lax",
-      secure: config.NODE_ENV === "production",
-      httpOnly: true,
-    },
+    useSecureCookies: getAuthCookieOptions(config).secure,
+    defaultCookieAttributes: getAuthCookieOptions(config),
   },
   onAPIError: {
     errorURL: `${config.FRONTEND_URL}/login`,

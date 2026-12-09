@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc build-essen
 
 ENV PATH="/opt/venv/bin:$PATH"
 COPY requirements.txt ./
-RUN grep -vE '^(pytest|pytest-asyncio)' requirements.txt > /tmp/requirements.prod.txt && \
+RUN grep -vE '^(pytest|pytest-asyncio|httpx-sse)' requirements.txt > /tmp/requirements.prod.txt && \
     pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /tmp/requirements.prod.txt
 

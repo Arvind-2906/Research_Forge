@@ -13,7 +13,7 @@ export function securityHeaders(options = {}) {
     res.setHeader("X-DNS-Prefetch-Control", "off");
     res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
-    res.setHeader("Cross-Origin-Resource-Policy", "same-site");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     res.setHeader("Content-Security-Policy", cspDirective);
 

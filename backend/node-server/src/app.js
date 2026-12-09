@@ -1,7 +1,7 @@
 import express from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
-import { config } from "./config/index.js";
+import { config, getAllowedOrigins } from "./config/index.js";
 import { logger } from "./utils/logger.js";
 import { auth } from "./auth/index.js";
 import tokenRouter from "./auth/tokenRoutes.js";
@@ -28,8 +28,14 @@ import mcpRouter from "./routes/mcpRoutes.js";
 const app = express();
 app.disable("x-powered-by");
 
-// Configure trust proxy explicitly based on deployment topology (never trust spoofed XFF blindly)
-const rawTrustProxy = process.env.TRUST_PROXY;
+// Configure trust proxy explicitly based on deployment topology (never trust spoofed XFF blindly).
+// Defaults to 1 hop behind reverse proxies (e.g. Render) in production when TRUST_PROXY is unset.
+const rawTrustProxy =
+  config.TRUST_PROXY !== undefined && config.TRUST_PROXY !== ""
+    ? config.TRUST_PROXY
+    : config.NODE_ENV === "production"
+    ? "1"
+    : "";
 if (rawTrustProxy === "true") {
   app.set("trust proxy", 1);
 } else if (rawTrustProxy && !Number.isNaN(Number(rawTrustProxy))) {
@@ -44,9 +50,10 @@ app.set("json replacer", (_key, value) => (typeof value === "bigint" ? Number(va
 app.use(securityHeaders());
 
 // CORS configuration
+const allowedOrigins = getAllowedOrigins(config);
 app.use(
   cors({
-    origin: config.FRONTEND_URL,
+    origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
     credentials: true,
   })
 );
