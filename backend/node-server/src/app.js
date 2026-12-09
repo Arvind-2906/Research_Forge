@@ -29,13 +29,16 @@ const app = express();
 app.disable("x-powered-by");
 
 // Configure trust proxy explicitly based on deployment topology (never trust spoofed XFF blindly).
-// Defaults to 1 hop behind reverse proxies (e.g. Render) in production when TRUST_PROXY is unset.
+// Defaults to 1 hop behind reverse proxies (e.g. Render) when running in production or HTTPS public URLs.
+const isHttpsDeployment =
+  config.NODE_ENV !== "test" &&
+  config.BETTER_AUTH_URL.startsWith("https://");
 const rawTrustProxy =
   config.TRUST_PROXY !== undefined && config.TRUST_PROXY !== ""
     ? config.TRUST_PROXY
-    : config.NODE_ENV === "production"
-    ? "1"
-    : "";
+    : config.NODE_ENV === "production" || isHttpsDeployment
+  ? "1"
+  : "";
 if (rawTrustProxy === "true") {
   app.set("trust proxy", 1);
 } else if (rawTrustProxy && !Number.isNaN(Number(rawTrustProxy))) {

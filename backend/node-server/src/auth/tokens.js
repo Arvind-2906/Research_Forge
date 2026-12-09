@@ -262,68 +262,68 @@ export function getAuthCookieOptions(cfg = config) {
 
   if (!sameSite) {
     let crossOriginHttps = false;
-    if (isProd) {
-      try {
-        const frontendUrl = new URL(cfg.FRONTEND_URL);
-        const backendUrl = new URL(cfg.BETTER_AUTH_URL);
-        crossOriginHttps =
-          frontendUrl.protocol === "https:" &&
-          backendUrl.protocol === "https:" &&
-          frontendUrl.origin !== backendUrl.origin;
-      } catch {
-        crossOriginHttps = false;
+      if (cfg.NODE_ENV !== "test") {
+        try {
+          const frontendUrl = new URL(cfg.FRONTEND_URL);
+          const backendUrl = new URL(cfg.BETTER_AUTH_URL);
+          crossOriginHttps =
+            frontendUrl.protocol === "https:" &&
+            backendUrl.protocol === "https:" &&
+            frontendUrl.origin !== backendUrl.origin;
+        } catch {
+          crossOriginHttps = false;
+        }
       }
+      sameSite = crossOriginHttps ? "none" : "lax";
     }
-    sameSite = crossOriginHttps ? "none" : "lax";
+
+    let secure = isProd || sameSite === "none";
+    if (cfg.COOKIE_SECURE === "true") secure = true;
+    if (cfg.COOKIE_SECURE === "false" && sameSite !== "none") secure = false;
+
+    const opts = {
+      httpOnly: true,
+      sameSite,
+      secure,
+    };
+    if (cfg.COOKIE_DOMAIN && cfg.COOKIE_DOMAIN.trim()) {
+      opts.domain = cfg.COOKIE_DOMAIN.trim();
+    }
+    return opts;
   }
 
-  let secure = isProd || sameSite === "none";
-  if (cfg.COOKIE_SECURE === "true") secure = true;
-  if (cfg.COOKIE_SECURE === "false" && sameSite !== "none") secure = false;
+  /**
+   * Sets HttpOnly access and refresh token cookies on Express response.
+   * Note: Access cookie uses the session's remaining maxAge so expired JWTs are still
+   * delivered to the server, allowing requireAuth to return 401 ACCESS_TOKEN_EXPIRED
+   * and trigger clean refresh rotation instead of silently falling back.
+   */
+  export function setAuthTokenCookies(res, tokenPair) {
+    const cookieAttrs = getAuthCookieOptions();
+    const maxSeconds = Math.max(60, tokenPair.remainingSeconds || MAX_SESSION_LIFETIME_SECONDS);
+    const refreshSeconds = Math.min(REFRESH_TOKEN_TTL_SECONDS, maxSeconds);
 
-  const opts = {
-    httpOnly: true,
-    sameSite,
-    secure,
-  };
-  if (cfg.COOKIE_DOMAIN && cfg.COOKIE_DOMAIN.trim()) {
-    opts.domain = cfg.COOKIE_DOMAIN.trim();
+    res.cookie(ACCESS_COOKIE_NAME, tokenPair.accessToken, {
+      ...cookieAttrs,
+      path: "/",
+      maxAge: maxSeconds * 1000,
+    });
+
+    res.cookie(REFRESH_COOKIE_NAME, tokenPair.refreshToken, {
+      ...cookieAttrs,
+      path: "/api/auth",
+      maxAge: refreshSeconds * 1000,
+    });
   }
-  return opts;
-}
 
-/**
- * Sets HttpOnly access and refresh token cookies on Express response.
- * Note: Access cookie uses the session's remaining maxAge so expired JWTs are still
- * delivered to the server, allowing requireAuth to return 401 ACCESS_TOKEN_EXPIRED
- * and trigger clean refresh rotation instead of silently falling back.
- */
-export function setAuthTokenCookies(res, tokenPair) {
-  const cookieAttrs = getAuthCookieOptions();
-  const maxSeconds = Math.max(60, tokenPair.remainingSeconds || MAX_SESSION_LIFETIME_SECONDS);
-  const refreshSeconds = Math.min(REFRESH_TOKEN_TTL_SECONDS, maxSeconds);
+  /**
+   * Clears all ResearchForge and Better Auth cookies.
+   */
+  export function clearAuthTokenCookies(res) {
+    const baseOpts = getAuthCookieOptions();
 
-  res.cookie(ACCESS_COOKIE_NAME, tokenPair.accessToken, {
-    ...cookieAttrs,
-    path: "/",
-    maxAge: maxSeconds * 1000,
-  });
-
-  res.cookie(REFRESH_COOKIE_NAME, tokenPair.refreshToken, {
-    ...cookieAttrs,
-    path: "/api/auth",
-    maxAge: refreshSeconds * 1000,
-  });
-}
-
-/**
- * Clears all ResearchForge and Better Auth cookies.
- */
-export function clearAuthTokenCookies(res) {
-  const baseOpts = getAuthCookieOptions();
-
-  res.clearCookie(ACCESS_COOKIE_NAME, { ...baseOpts, path: "/" });
-  res.clearCookie(REFRESH_COOKIE_NAME, { ...baseOpts, path: "/api/auth" });
-  res.clearCookie("better-auth.session_token", { ...baseOpts, path: "/" });
-  res.clearCookie("__Secure-better-auth.session_token", { ...baseOpts, path: "/" });
-}
+    res.clearCookie(ACCESS_COOKIE_NAME, { ...baseOpts, path: "/" });
+    res.clearCookie(REFRESH_COOKIE_NAME, { ...baseOpts, path: "/api/auth" });
+    res.clearCookie("better-auth.session_token", { ...baseOpts, path: "/" });
+    res.clearCookie("__Secure-better-auth.session_token", { ...baseOpts, path: "/" });
+  }

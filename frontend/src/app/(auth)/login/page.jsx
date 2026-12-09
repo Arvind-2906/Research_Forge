@@ -64,42 +64,14 @@ function AuthForm() {
     router.push("/dashboard");
   };
 
-  const handleOAuth = async (provider) => {
+  const handleOAuth = (provider) => {
     setError("");
     setLoading(true);
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api";
-    try {
-      // 1. Try Better-Auth native sign-in endpoint with disableRedirect
-      const response = await fetch(`${apiUrl}/auth/sign-in/social`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({
-          provider,
-          callbackURL: `${window.location.origin}/dashboard`,
-          errorCallbackURL: `${window.location.origin}/login`,
-          disableRedirect: true,
-        }),
-      });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data?.url) {
-          window.location.href = data.url;
-          return;
-        }
-      }
-
-      // 2. Direct backend OAuth redirector with forwarded cookies
-      window.location.href = `${apiUrl}/auth/oauth/${provider}?callbackURL=${encodeURIComponent(
-        window.location.origin + "/dashboard"
-      )}`;
-    } catch {
-      // 3. Direct redirect fallback
-      window.location.href = `${apiUrl}/auth/oauth/${provider}?callbackURL=${encodeURIComponent(
-        window.location.origin + "/dashboard"
-      )}`;
-    }
+    const apiUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000/api").replace(/\/+$/, "");
+    // Use top-level navigation so the backend's OAuth state cookie is set in a first-party context
+    const callbackURL = encodeURIComponent(`${window.location.origin}/dashboard`);
+    const errorCallbackURL = encodeURIComponent(`${window.location.origin}/login`);
+    window.location.href = `${apiUrl}/auth/oauth/${provider}?callbackURL=${callbackURL}&errorCallbackURL=${errorCallbackURL}`;
   };
 
   return (
